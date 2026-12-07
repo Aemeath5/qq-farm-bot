@@ -6,7 +6,7 @@ on:
       - master
   workflow_run:
     workflows:
-      - Sync upstream master
+      - Sync qq-farm-bot-li
     types:
       - completed
   workflow_dispatch:

@@ -1,9 +1,9 @@
-name: Sync upstream master
-# Manual refresh trigger: 2026-11-22 (conflict resolution retry)
+name: Sync qq-farm-bot-li
 
 on:
   workflow_dispatch:
   push:
+    branches: [master]
     paths:
       - .github/workflows/sync-upstream.yml
 
@@ -18,26 +18,64 @@ jobs:
   sync:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
+          ref: master
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Merge upstream master
+      - name: Merge li/main into master
+        id: merge
         shell: bash
         run: |
           set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git remote add upstream https://github.com/liyangpengs/qq-farm-bot.git
-          git fetch upstream master
-          git checkout master
-          git merge -X ours --no-edit upstream/master
-          git push origin master
-          echo "Merged source SHA: $(git rev-parse HEAD)"
-          test -f web/src/views/Ranch.vue
-          test -f web/src/views/RanchOverview.vue
+          git remote add upstream https://github.com/muyuewang/qq-farm-bot-li.git
+          git fetch --no-tags upstream main
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "Already synced to $(git rev-parse upstream/main)"
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if ! git merge --no-ff --no-commit upstream/main; then
+            git rev-parse -q --verify MERGE_HEAD > /dev/null
+          fi
+          # Upstream and this fork both commit dist. Rebuild it from the merged source.
+          git restore --source=upstream/main --staged --worktree -- core/client.js core/dist web/dist
+          conflicts=$(git diff --name-only --diff-filter=U)
+          if [[ -n "$conflicts" ]]; then
+            echo "Source conflicts require resolution:"
+            echo "$conflicts"
+            exit 1
+          fi
+          echo 'changed=true' >> "$GITHUB_OUTPUT"
 
-# Retry sync after preserving customized files
+      - uses: actions/setup-node@v4
+        if: steps.merge.outputs.changed == 'true'
+        with:
+          node-version: 20.19.6
 
-# Manual refresh: 2026-11-25
+      - name: Build and validate merged source
+        if: steps.merge.outputs.changed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --global pnpm@10.30.2
+          pnpm install --frozen-lockfile
+          pnpm build
+          test -s core/dist/session/host.js
+          grep -ql 'RanchOverview-' web/dist/assets/*.js
+          grep -ql '巡查间隔（秒）' web/dist/assets/*.js
+          node -e "const f=require('./core/dist/config/ranch-automation').normalizeRanchSetting; for(let s=1;s<=3600;s++)require('node:assert/strict').equal(f('ranch_check_minutes',s/60),s/60)"
+          docker compose config --quiet
+          docker compose -f docker-compose.ghcr.yml config --quiet
+          git add -f -- core/client.js core/dist web/dist
+
+      - name: Publish merged master
+        if: steps.merge.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git commit --no-edit
+          gh auth setup-git
+          git push origin HEAD:refs/heads/master
