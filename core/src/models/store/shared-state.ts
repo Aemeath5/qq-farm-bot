@@ -1,6 +1,7 @@
-import type { AccountConfig, AutomationConfig, BagSeedFallbackStrategy, FertilizerLandType, FertilizerMode, GlobalConfig, IntervalConfig, LoginSettings, OfflineReminder, PlantingStrategy, QuietHoursConfig } from '../../types/config';
+import type { AccountConfig, AutomationConfig, BagSeedFallbackStrategy, FertilizerLandType, FertilizerMode, GlobalConfig, IntervalConfig, LoginSettings, OfflineReminder, PlantingStrategy, QqBotPushConfig, QuietHoursConfig } from '../../types/config';
 import { normalizeNotificationTypes } from '../../config/notification-types';
 import { PUSHOO_CHANNELS } from '../../config/push-channels';
+import { defaultQqBotPushConfig } from '../../config/qq-bot-push';
 export {};
 
 const { DEFAULT_TIME_ZONE, normalizeTimeZone, resolveClientVersion } = require('../../config/config');
@@ -14,6 +15,9 @@ const STORE_FILE: string = getDataFile('store.json');
 const ACCOUNTS_FILE: string = getDataFile('accounts.json');
 const configStorage = createConfigStorage(STORE_FILE);
 const KNOWN_FRIEND_GIDS_DIR: string = getDataFile('known_friend_gids');
+// 以薯换福的「好友铺子分享标识」按 gid 一文件存放：每个账号进程只写自己那一个，
+// 别的账号进程只读，避免多进程同时改同一个 JSON 互相覆盖。
+const YISHU_SHARE_KEYS_DIR: string = getDataFile('yishu_share_keys');
 
 const ALLOWED_PLANTING_STRATEGIES: PlantingStrategy[] = ['preferred', 'level', 'max_exp', 'max_fert_exp', 'max_profit', 'max_fert_profit', 'bag_priority'];
 const ALLOWED_BAG_SEED_FALLBACK_STRATEGIES: BagSeedFallbackStrategy[] = ALLOWED_PLANTING_STRATEGIES.filter((s): s is BagSeedFallbackStrategy => s !== 'bag_priority');
@@ -41,10 +45,14 @@ const DEFAULT_OFFLINE_REMINDER: OfflineReminder = {
 
 const DEFAULT_LOGIN_SETTINGS: LoginSettings = {
     wechatQrLogin: true,
-    qqQrLogin: false,
+    // 扫码登录是本仓库的主要登录方式：compose 起 napcat profile 后， NapCat 地址由
+    // NAPCAT_WEBUI_URL / NAPCAT_OPENAUTH_URL 给出，不需要用户在面板里再填一遍。
+    qqQrLogin: true,
     napCatEndpoint: '',
     napCatSignature: '',
 };
+
+const DEFAULT_QQ_BOT_PUSH: QqBotPushConfig = defaultQqBotPushConfig();
 
 const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
     automation: {
@@ -52,6 +60,7 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         farm: true,
         farm_harvest_tiangong: true,
         farm_push: true,
+        farm_illustrated: true,
         land_upgrade: true,
         friend: true,
         friend_auto_accept: true,
@@ -71,13 +80,46 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         mystery_shop_allow_diamond: false,
         mystery_shop_arrival_notify: false,
         mystery_shop_purchase_notify: false,
+        // 稀有商店：每天自动看一次广告换架，默认只花金币，钻石位需要单独开启。
+        rare_shop_auto_refresh: false,
+        rare_shop_allow_gold: true,
+        rare_shop_allow_diamond: false,
+        rare_shop_purchase_notify: false,
+        rare_shop_execute_time: '',
+        rare_shop_stagger_minutes: 0,
+        rare_shop_only_missing_illustrated: false,
         sell: true,
         fertilizer: 'none',
         fertilizer_multi_season: true,
         fertilizer_land_types: [...DEFAULT_FERTILIZER_LAND_TYPES],
         fertilizer_smart_seconds: 300,
         skip_own_weed_bug: true,
+        // 默认跟随一键务农清理别人放置的道具（点燃烟花还能拿经验）；
+        // 想留着自己点掉或录屏时再打开这个跳过开关。
+        skip_auto_social_cleanup: false,
         show_manual_fertilizer: true,
+        solar_calendar_claim_events: true,
+        solar_calendar_claim_seasons: true,
+        solar_calendar_answer_quiz: true,
+        // 默认只做「领种子 + 分享」这两件零风险的事；自动卖薯要动别人的铺子额度，
+        // 默认也开，但好友都收满时默认兜底卖给自己，避免一批蜜薯烂在背包里。
+        yishu_claim_seed: true,
+        yishu_share: true,
+        yishu_auto_sell: true,
+        yishu_claim_commission: true,
+        yishu_sell_fallback_own: true,
+        yishu_scan_friend_limit: 50,
+        // 默认两小时比价一次：cmd 92 逐个查铺子比较重，间隔拉长可以少打网关。
+        yishu_scan_interval_minutes: 120,
+        yishu_sell_min_count: 1,
+        // 默认 14:00 开始卖：这个点好友大多已分享、暴击加成齐全，报价更高；空串 = 不限时段（用户可显式选）。
+        yishu_sell_after_time: '14:00',
+        // 密友自动化默认关闭；开启后也只对用户显式选定的密友放道具。
+        close_friend_auto_enabled: false,
+        close_friend_auto_interval_minutes: 30,
+        close_friend_auto_gids: [],
+        close_friend_auto_place_item: true,
+        close_friend_auto_claim_reward: true,
     },
     plantingStrategy: 'max_exp',
     preferredSeedId: 0,
@@ -351,6 +393,73 @@ function normalizeFertilizerMode(value: unknown, fallback: FertilizerMode): Fert
     return FERTILIZER_MODES.has(value as FertilizerMode) ? value as FertilizerMode : fallback;
 }
 
+/**
+ * 自动化里的时间项 "HH:MM"（卖薯开始时间、稀有商店执行时段）。
+ * 空串 / 非法值一律当「不限时段」，避免把界面输错的东西变成「永远不做」；
+ * 历史存档中被 `!!value` 折成 false 的值也必须还原成空串，否则下拉框会显示 "false"。
+ */
+function normalizeAutomationTime(value: unknown): string {
+    const raw = String(value ?? '').trim();
+    if (!raw) return '';
+    const match = /^(\d{1,2})\s*[:：]\s*(\d{1,2})$/.exec(raw);
+    if (!match) return '';
+    const hour = Number(match[1]);
+    const minute = Number(match[2]);
+    if (!Number.isFinite(hour) || !Number.isFinite(minute)) return '';
+    const clampedHour = Math.max(0, Math.min(23, hour));
+    const clampedMinute = Math.max(0, Math.min(59, minute));
+    return `${String(clampedHour).padStart(2, '0')}:${String(clampedMinute).padStart(2, '0')}`;
+}
+
+/**
+ * 单个 automation 键的归一。两处写入路径（`normalizeAccountConfig` 读账号存档、
+ * `applyConfigSnapshot` 保存设置页）必须共用这一份，否则选法配置会被另一处 `!!v` 布尔化：
+ * 2026-10-19 的 bug 就是雇佣班次/特长在保存时被折成 true，再读回来落回默认档。
+ * `current` 是该键归一前的现值，非法值一律回到它而不是硬编码默认。
+ */
+function normalizeAutomationValue(key: string, value: unknown, current: any): any {
+    if (key === 'fertilizer') {
+        return normalizeFertilizerMode(value, current);
+    }
+    if (key === 'fertilizer_land_types') {
+        return normalizeFertilizerLandTypes(value, current);
+    }
+    if (key.startsWith('ranch_')) {
+        return normalizeRanchSetting(key, value);
+    }
+    if (key === 'fertilizer_smart_seconds') {
+        return Math.max(30, Math.min(3600, Number(value) || 300));
+    }
+    // 以薯换福的数值项：默认值是数字，这里必须显式夹取，否则会被下面的 `!!value` 折成 true。
+    if (key === 'yishu_scan_friend_limit') {
+        return Math.max(1, Math.min(200, Number.parseInt(String(value), 10) || 50));
+    }
+    if (key === 'yishu_scan_interval_minutes') {
+        return Math.max(5, Math.min(720, Number.parseInt(String(value), 10) || 120));
+    }
+    if (key === 'yishu_sell_min_count') {
+        return Math.max(1, Math.min(10000, Number.parseInt(String(value), 10) || 1));
+    }
+    // "HH:MM" 是字符串项，不夹取就会被折成 true，卖薯闸门直接失效。
+    if (key === 'yishu_sell_after_time' || key === 'rare_shop_execute_time') {
+        return normalizeAutomationTime(value);
+    }
+    // 稀有商店错峰是数字项，0 不能折成 false；false 读回来会在输入框里显示异常。
+    if (key === 'rare_shop_stagger_minutes') {
+        return Math.max(0, Math.min(59, Math.floor(Number(value) || 0)));
+    }
+    // 密友自动化的间隔与多选 GID 同理：不显式归一会被下面的 `!!value` 折成 true。
+    if (key === 'close_friend_auto_interval_minutes') {
+        return Math.max(5, Math.min(1440, Number.parseInt(String(value), 10) || 30));
+    }
+    if (key === 'close_friend_auto_gids') {
+        return Array.isArray(value)
+            ? [...new Set(value.map(gid => String(gid).trim()).filter(gid => /^[1-9]\d*$/.test(gid)))]
+            : [];
+    }
+    return !!value;
+}
+
 function normalizeAccountConfig(input: unknown, fallback: AccountConfig = accountFallbackConfig): AccountConfig {
     const src: Record<string, any> = (input && typeof input === 'object') ? input as Record<string, any> : {};
     const cfg = cloneAccountConfig(fallback || DEFAULT_ACCOUNT_CONFIG);
@@ -362,17 +471,7 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = accoun
         }
         for (const [k, v] of Object.entries(migrateRanchMarketAutomation(src.automation))) {
             if (!ALLOWED_AUTOMATION_KEYS.has(k)) continue;
-            if (k === 'fertilizer') {
-                cfg.automation.fertilizer = normalizeFertilizerMode(v, cfg.automation.fertilizer);
-            } else if (k === 'fertilizer_land_types') {
-                cfg.automation.fertilizer_land_types = normalizeFertilizerLandTypes(v, cfg.automation.fertilizer_land_types);
-            } else if (k.startsWith('ranch_')) {
-                (cfg.automation as any)[k] = normalizeRanchSetting(k, v);
-            } else if (k === 'fertilizer_smart_seconds') {
-                cfg.automation.fertilizer_smart_seconds = Math.max(30, Math.min(3600, Number(v) || 300));
-            } else {
-                (cfg.automation as any)[k] = !!v;
-            }
+(cfg.automation as any)[k] = normalizeAutomationValue(k, v, (cfg.automation as any)[k]);
         }
     }
 
@@ -531,6 +630,16 @@ const globalConfig: GlobalConfig = {
     },
     loginSettings: { ...DEFAULT_LOGIN_SETTINGS },
     offlineReminder: { ...DEFAULT_OFFLINE_REMINDER },
+    qqBotPush: { ...DEFAULT_QQ_BOT_PUSH, eventKeys: [...DEFAULT_QQ_BOT_PUSH.eventKeys] },
+    // 全局发件箱：默认空凭据，等管理员在面板里配；也可用 BOT_SMTP_* 环境变量预置。
+    smtp: {
+        host: process.env.BOT_SMTP_HOST || '',
+        port: Number.parseInt(process.env.BOT_SMTP_PORT || '465', 10),
+        secure: String(process.env.BOT_SMTP_SECURE || 'true') !== 'false',
+        user: process.env.BOT_SMTP_USER || '',
+        pass: process.env.BOT_SMTP_PASS || '',
+        fromName: process.env.BOT_SMTP_FROM_NAME || 'QQ农场 Bot',
+    },
     systemConfig: null,
 };
 
@@ -562,9 +671,20 @@ function loadGlobalConfig(): void {
             const theme = String(globalConfig.ui.theme || '').toLowerCase();
             globalConfig.ui.theme = theme === 'light' ? 'light' : 'dark';
 
-            // offlineReminder normalization done in global-config
+            // offlineReminder / qqBotPush normalization done in global-config
             if (data.offlineReminder && typeof data.offlineReminder === 'object') {
                 globalConfig.offlineReminder = data.offlineReminder;
+            }
+            if (data.qqBotPush && typeof data.qqBotPush === 'object') {
+                globalConfig.qqBotPush = data.qqBotPush;
+            }
+            if (data.smtp && typeof data.smtp === 'object') {
+                globalConfig.smtp = {
+                    ...globalConfig.smtp,
+                    ...data.smtp,
+                    port: Number.parseInt(data.smtp.port, 10) || globalConfig.smtp.port,
+                    secure: data.smtp.secure !== false,
+                };
             }
 
             if (data.loginSettings && typeof data.loginSettings === 'object') {
@@ -637,6 +757,7 @@ module.exports = {
     configStorage,
     ACCOUNTS_FILE,
     KNOWN_FRIEND_GIDS_DIR,
+    YISHU_SHARE_KEYS_DIR,
     // Constants
     ALLOWED_PLANTING_STRATEGIES,
     ALLOWED_BAG_SEED_FALLBACK_STRATEGIES,
@@ -647,6 +768,7 @@ module.exports = {
     DEFAULT_KNOWN_FRIEND_GID_SYNC_COOLDOWN_SEC,
     DEFAULT_FRIENDS_LIST_CACHE_TTL_SEC,
     DEFAULT_OFFLINE_REMINDER,
+    DEFAULT_QQ_BOT_PUSH,
     DEFAULT_LOGIN_SETTINGS,
     DEFAULT_ACCOUNT_CONFIG,
     ALLOWED_AUTOMATION_KEYS,
@@ -672,6 +794,7 @@ module.exports = {
     normalizeAutoAcceptHarvestStealHarvest,
     normalizeAutoAcceptHarvestStealSteal,
     normalizeAccountConfig,
+    normalizeAutomationValue,
     cloneAccountConfig,
     resolveAccountId,
     loadGlobalConfig,

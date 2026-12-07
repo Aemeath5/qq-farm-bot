@@ -16,6 +16,12 @@ interface DevicePreset {
     deviceInfo: DeviceInfo;
 }
 
+interface AutoCodeRefreshConfig {
+    /** 掉线重登：账号掉线后等待一段时间自动续期并重登。 */
+    offlineEnabled: boolean;
+    offlineDelaySeconds: number;
+}
+
 interface SystemConfig {
     serverUrl: string;
     clientVersion: string;
@@ -26,6 +32,8 @@ interface SystemConfig {
     os: string;
     timeZone: string;
     deviceInfo: DeviceInfo;
+    autoCodeRefresh?: AutoCodeRefreshConfig;
+    autoStartAccounts?: boolean;
 }
 
 interface RuntimeConfig extends SystemConfig {
@@ -43,12 +51,13 @@ interface RuntimeConfig extends SystemConfig {
 // ============ 设备预设 ============
 
 // clientVersion 由 CONFIG.clientVersion 动态获取，不写死在预设中
-// Verified in the official QQ PlayerLogin and Heartbeat from the 2026-11-17 capture.
-const DEFAULT_CLIENT_VERSION = '1.17.0.4_20261117';
-const DEFAULT_CLIENT_VERSION_UPDATED_AT = 1794888024122;
-// Independently verified from the official WeChat package 82 configuration on 2026-11-17.
-const DEFAULT_WX_CLIENT_VERSION = '1.17.0.4_20261117';
-const DEFAULT_WX_CLIENT_VERSION_UPDATED_AT = 1794891946317;
+// Verified in the official QQ PlayerLogin and Handshake from the 2026-11-27/28 capture (session-1795793391966).
+// 2026-12-05: client updated to 1.18.0.6_20261201 (wss://gate-obt.nqf.qq.com/prod/ws?ver=1.18.0.6_20261201).
+const DEFAULT_CLIENT_VERSION = '1.18.0.6_20261201';
+const DEFAULT_CLIENT_VERSION_UPDATED_AT = 1796461158667;
+// Same capture (platform=wx) and WeChat package 90 / settings.e1faa.json (mainscene 88698, plant 3d517).
+const DEFAULT_WX_CLIENT_VERSION = '1.18.0.6_20261201';
+const DEFAULT_WX_CLIENT_VERSION_UPDATED_AT = 1796461158667;
 const DEFAULT_TIME_ZONE = 'Asia/Shanghai';
 
 function resolveClientVersion(savedVersion: unknown, savedUpdatedAt: unknown, platform = 'qq'): { clientVersion: string; clientVersionUpdatedAt: number } {
@@ -201,9 +210,29 @@ const DEFAULT_SYSTEM_CONFIG: SystemConfig = {
     os: DEFAULT_DEVICE_INFO.os,
     timeZone: DEFAULT_TIME_ZONE,
     deviceInfo: { ...DEFAULT_DEVICE_INFO },
+    autoCodeRefresh: { offlineEnabled: true, offlineDelaySeconds: 60 },
+    autoStartAccounts: true,
 };
 
+/**
+ * 账号在线配置归一化：掉线等待 1~86400 秒。
+ *
+ * 掉线重登默认开启：它只在账号已经掉线后动作，是把账号拉回来的自愈通道，
+ * 不是常规运行策略。老配置里没有这个字段时按开启处理，只有明确保存过
+ * false（用户在面板上关过）才保持关闭。
+ */
+function normalizeAutoCodeRefresh(input: unknown): AutoCodeRefreshConfig {
+    const src: any = (input && typeof input === 'object') ? input : {};
+    const delay = Number(src.offlineDelaySeconds);
+    const hasFlag = src.offlineEnabled !== undefined && src.offlineEnabled !== null;
+    return {
+        offlineEnabled: hasFlag ? src.offlineEnabled === true : true,
+        offlineDelaySeconds: Number.isFinite(delay) ? Math.max(1, Math.min(86400, Math.round(delay))) : 60,
+    };
+}
+
 const CONFIG: RuntimeConfig = {
+    autoCodeRefresh: { ...DEFAULT_SYSTEM_CONFIG.autoCodeRefresh },
     serverUrl: DEFAULT_SYSTEM_CONFIG.serverUrl,
     clientVersion: DEFAULT_CLIENT_VERSION,
     clientVersionUpdatedAt: DEFAULT_CLIENT_VERSION_UPDATED_AT,
@@ -267,6 +296,12 @@ function updateRuntimeConfig(newConfig: Partial<SystemConfig>): void {
     if (newConfig.timeZone !== undefined) {
         CONFIG.timeZone = normalizeTimeZone(newConfig.timeZone);
     }
+    if (newConfig.autoCodeRefresh) {
+        CONFIG.autoCodeRefresh = normalizeAutoCodeRefresh(newConfig.autoCodeRefresh);
+    }
+    if (newConfig.autoStartAccounts !== undefined) {
+        CONFIG.autoStartAccounts = newConfig.autoStartAccounts === true;
+    }
     if (newConfig.deviceInfo) {
         CONFIG.deviceInfo = normalizeDeviceInfo(newConfig.deviceInfo);
         // 同步 os 与 clientVersion 到顶层
@@ -286,11 +321,17 @@ function getRuntimeConfig(): SystemConfig {
         os: CONFIG.os,
         timeZone: CONFIG.timeZone,
         deviceInfo: { ...CONFIG.deviceInfo },
+        autoCodeRefresh: { ...CONFIG.autoCodeRefresh },
+        autoStartAccounts: CONFIG.autoStartAccounts !== false,
     };
 }
 
 function getDefaultSystemConfig(): SystemConfig {
-    return { ...DEFAULT_SYSTEM_CONFIG, deviceInfo: { ...DEFAULT_DEVICE_INFO } };
+    return {
+        ...DEFAULT_SYSTEM_CONFIG,
+        deviceInfo: { ...DEFAULT_DEVICE_INFO },
+        autoCodeRefresh: { ...DEFAULT_SYSTEM_CONFIG.autoCodeRefresh },
+    };
 }
 
 function getDevicePresets(): DevicePreset[] {
@@ -335,5 +376,7 @@ module.exports = {
     normalizeTimeZone,
     resolveClientVersion,
     resolveClientVersionUpdatedAt,
+    normalizeAutoCodeRefresh,
+    DEFAULT_AUTO_CODE_REFRESH: DEFAULT_SYSTEM_CONFIG.autoCodeRefresh,
     DEVICE_PRESETS,
 };

@@ -30,6 +30,9 @@ const {
     selectDispatchIndex,
 } = require('./request-priority');
 const { getAmbientRequestClass } = require('./request-context');
+const { TRAFFIC_STATS_LOG_INTERVAL_MS, createTrafficMeter } = require('./traffic-meter');
+const { createStallProbe } = require('./stall-probe');
+const { readSocketQueues } = require('./tcp-queue');
 const { startAceRuntime, stopAceRuntime, getAceDiagnostics } = require('../services/ace');
 
 // ============ 事件发射器 (用于推送通知) ============
@@ -150,6 +153,10 @@ const gatewayTokens = new GatewayTokenProvider();
 let lastHeartbeatMono = performance.now();
 let lastInboundMono = performance.now();
 let heartbeatMissCount = 0;
+// 出站请求 / 入站帧的按秒记账，只用于日志取证，不参与任何调度判定。
+const trafficMeter = createTrafficMeter();
+// 定时器停顿探针：判定「墙钟/单调钟/事件循环/CPU 限流」谁出了问题，同样只用于取证。
+const stallProbe = createStallProbe({ intervalMs: TRAFFIC_STATS_LOG_INTERVAL_MS });
 
 function settleQueuedRequest(request: QueuedRequest, error?: Error, value?: { body: Buffer; meta: any }): void {
     if (request.settled) return;
@@ -456,6 +463,8 @@ async function sendMsg(context: ConnectionContext, serviceName: string, methodNa
         try {
             context.socket.send(encoded);
             hooks?.onSent?.();
+            // 出站计数：这是「每秒发多少」的唯一可靠观测点，班次来自在途登记。
+            trafficMeter.recordOutbound(pending ? pending.requestClass : getAmbientRequestClass(), methodName);
         } catch (err: any) {
             if (pending) {
                 pendingCallbacks.delete(seq);
@@ -546,7 +555,7 @@ function sendMsgAsync(serviceName: string, methodName: string, bodyBytes: Buffer
             const index = requestQueue.indexOf(request);
             if (index >= 0) requestQueue.splice(index, 1);
             const stage = request.seq === null ? 'queued' : 'pending';
-            settleQueuedRequest(request, new Error(`请求超时: ${methodName} (stage=${stage}, pending=${pendingCallbacks.size}, queued=${requestQueue.length}, active=${describePendingRequests()})`));
+            settleQueuedRequest(request, new Error(`请求超时: ${methodName} (stage=${stage}, pending=${pendingCallbacks.size}, queued=${requestQueue.length}, active=${describePendingRequests()}, 近60s ${trafficMeter.formatWindow(60000)})`));
             drainRequestQueue();
         });
         if (requestClass === 'background') {
@@ -589,6 +598,10 @@ function handleMessage(data: Buffer): void {
         }
 
         const msgType = meta.message_type;
+
+        // 入站计数：分清「服务端在回包」和「服务端只在推东西」，用于判断链路是慢还是死。
+        if (msgType === 3) trafficMeter.recordInbound('push');
+        else if (msgType === 2) trafficMeter.recordInbound('response');
 
         // Notify
         if (msgType === 3) {
@@ -712,6 +725,19 @@ function handleNotify(msg: any): void {
         if (type === 'gamepb.shoppb.RotationShopNotify') {
             const rotation = types.RanchRotationShopNotify.decode(eventBody).shops.find((shop: any) => toNum(shop.shop_id) === 7);
             if (rotation) networkEvents.emit('ranchMarketVisitChanged', rotation);
+            return;
+        }
+
+        // 稀有商店换架推送：服务端只在确认广告完成（广告平台 S2S 回调）后才会发这条。
+        if (type === 'gamepb.shoppb.RefreshShopRefreshedNotify') {
+            try {
+                const notify = types.RefreshShopRefreshedNotify.decode(eventBody);
+                const goods = (notify.goods_list || [])
+                    .map((g: any) => `${toNum(g.index)}#物品${toNum(g.item_id)}x${toNum(g.item_count)}`)
+                    .join(', ');
+                log('稀有商店', `服务端推送换架: source=${toNum(notify.source)} 新货架=[${goods || '空'}]`, { module: 'shop', event: 'rare_shop_refreshed' });
+                networkEvents.emit('rareShopRefreshed', notify);
+            } catch {}
             return;
         }
 
@@ -1086,11 +1112,30 @@ function buildHeartbeatBody(gid: number, clientVersion = getClientVersion()): Bu
 
 function startHeartbeat(context: ConnectionContext): void {
     networkScheduler.clear('heartbeat_interval');
+    networkScheduler.clear('traffic_stats');
     const heartbeat = { attempts: 0, replies: 0, failures: 0 };
     context.heartbeat = heartbeat;
     lastHeartbeatMono = performance.now();
     lastInboundMono = performance.now();
     heartbeatMissCount = 0;
+
+    // 一分钟一条流量快照：只在真的有过请求时打，空闲连接不产生日志。
+    // 带 gid 是因为多个账号进程的日志写进同一个 combined.log，否则没法按账号统计。
+    networkScheduler.setIntervalTask('traffic_stats', TRAFFIC_STATS_LOG_INTERVAL_MS, () => {
+        // 停顿探测放在最前面：连接掉到非 online、或者这一分钟没流量而提前返回时，
+        // 恰恰是最需要知道进程有没有被卡住的时刻。
+        const stall = stallProbe.tick();
+        if (stall) {
+            logWarn('系统', `Gateway 停顿: ${stallProbe.format(stall)}, 在途=${pendingCallbacks.size}, 排队=${requestQueue.length}`, {
+                gid: userState.gid,
+            });
+        }
+        if (!isCurrentConnection(context) || context.phase !== 'online') return;
+        const stats = trafficMeter.snapshot(TRAFFIC_STATS_LOG_INTERVAL_MS);
+        if (stats.outbound + stats.responseIn + stats.pushIn === 0) return;
+        log('系统', `Gateway 流量: ${trafficMeter.formatWindow(TRAFFIC_STATS_LOG_INTERVAL_MS)}, `
+            + `在途=${pendingCallbacks.size}, 排队=${requestQueue.length}, ${formatTcpSnapshot(context.socket)}`, { gid: userState.gid });
+    }, { preventOverlap: true });
 
     networkScheduler.setIntervalTask('heartbeat_interval', CONFIG.heartbeatInterval, async () => {
         if (!isCurrentConnection(context) || context.phase !== 'online' || !userState.gid) return;
@@ -1106,9 +1151,16 @@ function startHeartbeat(context: ConnectionContext): void {
             );
             if (!isCurrentConnection(context)) return;
             heartbeat.replies += 1;
+            const recoveredMisses = heartbeatMissCount;
+            const heartbeatOutageMs = Math.max(0, performance.now() - lastHeartbeatMono);
             networkEvents.emit('sessionTelemetry');
             lastHeartbeatMono = performance.now();
             heartbeatMissCount = 0;
+            if (recoveredMisses > 0) {
+                logWarn('心跳', `心跳恢复: 连续 ${recoveredMisses}/${MAX_HEARTBEAT_MISSES} 次未响应后重新收到回包，`
+                    + `静默 ${Math.round(heartbeatOutageMs / 1000)}s, 近60s ${trafficMeter.formatWindow(60000)}`,
+                    { gid: userState.gid, event: 'heartbeat_recovered', misses: recoveredMisses });
+            }
             try {
                 const reply = types.HeartbeatReply.decode(replyBody);
                 if (reply.server_time) syncServerTime(toNum(reply.server_time));
@@ -1124,14 +1176,18 @@ function startHeartbeat(context: ConnectionContext): void {
                 '心跳',
                 `心跳未响应 (miss=${heartbeatMissCount}/${MAX_HEARTBEAT_MISSES}, `
                 + `heartbeat=${Math.round(heartbeatSilenceMs / 1000)}s, inbound=${Math.round(inboundSilenceMs / 1000)}s, `
-                + `pending=${pendingCallbacks.size}, queued=${requestQueue.length}, active=${describePendingRequests()})`,
+                + `pending=${pendingCallbacks.size}, queued=${requestQueue.length}, active=${describePendingRequests()}, `
+                + `近60s ${trafficMeter.formatWindow(60000)}, ${formatTcpSnapshot(context.socket)})`,
+                { gid: userState.gid },
             );
             if (!shouldTerminateForHeartbeat(heartbeatMissCount, inboundSilenceMs)) return;
 
             log('心跳', '连续心跳超时且连接无入站数据，账号将停止运行...');
             finalizeConnection(context, {
                 source: 'heartbeat_timeout',
-                reason: `${Math.round(inboundSilenceMs / 1000)}s 无入站数据，连续 ${heartbeatMissCount} 次心跳失败`,
+                reason: `${Math.round(inboundSilenceMs / 1000)}s 无入站数据，连续 ${heartbeatMissCount} 次心跳失败，`
+                    + `掉线前 60s 流量: ${trafficMeter.formatWindow(60000)}，停顿: ${stallProbe.summary()}，`
+                    + `${formatTcpSnapshot(context.socket)}`,
             });
             try { (context.socket as any).terminate(); } catch {}
         }
@@ -1155,6 +1211,34 @@ function clearNetworkRuntime(reason: string): void {
     userState.openId = '';
 }
 
+/**
+ * TCP 层快照：从 ws 内部的 net.Socket 取内核记的收发字节数与发送缓冲水位。
+ * 用途只有一个 —— 分清「包没离开我们」和「包出去了没回来」。取不到就返回 null（测试桩、浏览器端）。
+ */
+function getTcpSnapshot(socket: any): Record<string, any> | null {
+    try {
+        const raw = socket?._socket;
+        if (!raw) return null;
+        const queues = readSocketQueues(Number(raw.localPort) || 0, Number(raw.remotePort) || 0, String(raw.remoteAddress || ''));
+        return {
+            bytesRead: Number(raw.bytesRead) || 0,
+            bytesWritten: Number(raw.bytesWritten) || 0,
+            writableLength: Number(raw.writableLength) || 0,
+            remote: `${raw.remoteAddress || ''}:${raw.remotePort || ''}`,
+            ...(queues || {}),
+        };
+    } catch {
+        return null;
+    }
+}
+
+function formatTcpSnapshot(socket: any): string {
+    const tcp = getTcpSnapshot(socket);
+    if (!tcp) return 'tcp=不可用';
+    const queues = tcp.txQueue === undefined ? '' : `,队列=tx=${tcp.txQueue},rx=${tcp.rxQueue}`;
+    return `tcp[read=${tcp.bytesRead},write=${tcp.bytesWritten},缓冲=${tcp.writableLength},peer=${tcp.remote}${queues}]`;
+}
+
 function getConnectionDiagnostics(context: ConnectionContext | null) {
     return {
         platform: CONFIG.platform,
@@ -1170,6 +1254,7 @@ function getConnectionDiagnostics(context: ConnectionContext | null) {
         queuedRequests: describeQueuedRequests(),
         ace: context?.phase === 'online' ? getAceDiagnostics() : null,
         tsdk: cryptoWasm.getDiagnostics(),
+        tcp: getTcpSnapshot(context?.socket || ws),
     };
 }
 
@@ -1254,6 +1339,8 @@ function connect(code: string | null, onLoginSuccess?: () => void): void {
 
     (socket as any).on('open', () => {
         if (!isCurrentConnection(context)) return;
+        // 内核层探测：只用于事后定性这条流通不通，不参与断线判定（探测失败约 11 分钟后才报错）。
+        try { (socket as any)._socket?.setKeepAlive?.(true, 15000); } catch {}
         context.phase = 'login';
         networkScheduler.setTimeoutTask('login_timeout', 20000, () => {
             if (!isCurrentConnection(context) || context.phase !== 'login') return;
@@ -1277,7 +1364,19 @@ function connect(code: string | null, onLoginSuccess?: () => void): void {
     (socket as any).on('close', (closeCode: any, closeReason: any) => {
         const reason = Buffer.isBuffer(closeReason) ? closeReason.toString('utf8') : String(closeReason || '');
         console.warn(`[WS] 连接关闭 (code=${closeCode})`);
-        finalizeConnection(context, { source: 'ws_close', code: Number(closeCode) || 0, reason });
+        // 被动断开时把停顿归因和最后 60s 流量直接打成一条 warn：payload.reason 只会进下线推送文案，
+        // 不会写进 combined.log，取证必须落在日志里。主动关闭不打，避免制造噪音。
+        if (!context.intentionalClose && !context.finalized) {
+            logWarn('系统', `连接被外侧拆除 (code=${Number(closeCode) || 0}, phase=${context.phase})，`
+                + `停顿: ${stallProbe.summary()}，近60s ${trafficMeter.formatWindow(60000)}, `
+                + `在途=${pendingCallbacks.size}, 排队=${requestQueue.length}`, { gid: userState.gid });
+        }
+        // 连接被外侧拆掉时（1006 这类没有 close 帧的），把停顿归因一起带上，省得再去比对时间戳。
+        finalizeConnection(context, {
+            source: 'ws_close',
+            code: Number(closeCode) || 0,
+            reason: reason ? `${reason}｜停顿: ${stallProbe.summary()}` : `停顿: ${stallProbe.summary()}`,
+        });
     });
 
     (socket as any).on('error', (err: any) => {

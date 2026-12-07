@@ -12,7 +12,7 @@ const { runWithRequestClass } = require('../../utils/request-context');
 const { createScheduler } = require('../scheduler');
 const { runExclusiveAutomationTask } = require('../automation-lock');
 const { recordOperation } = require('../stats');
-const { getAllLands, harvest, farming, unlockLand, upgradeLand } = require('./api');
+const { getAllLands, harvest, farming, unlockLand, upgradeLand, isFertilizerContainerEmpty, NORMAL_FERTILIZER_ID } = require('./api');
 const {
     analyzeLands,
     getCurrentPhase,
@@ -209,6 +209,18 @@ async function runMultiSeasonFertilizer(growingLandIds: any[], propagateErrors: 
     }
 }
 
+// 收获日志带作物名：QQ 机器人推送要靠它查物品图（事件名后面的小图标）
+function firstCropName(lands: any[], ids: number[]): string {
+    for (const land of lands) {
+        if (!ids.includes(toNum(land.id))) continue;
+        const plantId = toNum(land.plant?.id);
+        if (!plantId) continue;
+        const name = String(getPlantById(plantId)?.name || land.plant?.name || '').trim();
+        if (name) return name;
+    }
+    return '';
+}
+
 function autoHarvestLandIds(status: any): number[] {
     if (getAutomation().farm_harvest_tiangong !== false) return status.harvestable;
     const tiangongLandIds = new Set(status.harvestableInfo
@@ -253,6 +265,7 @@ async function harvestMatureOwnLandsOnce(actions: string[], propagateErrors: boo
             result: 'ok',
             count: harvestable.length,
             landIds: [...harvestable],
+            itemName: firstCropName(lands, harvestable),
         });
         const classified = await resolveRemovableHarvestedLands(harvestable, harvestReply);
         await runMultiSeasonFertilizer(classified.growing, propagateErrors);
@@ -295,7 +308,14 @@ async function runFarmOperation(
             harvestedLandIds.push(...completed);
             harvestReply.land.push(...updated);
             const count = completed.length;
-            log('收获', `收获完成 ${count} 块土地`, { module: 'farm', event: '收获作物', result: 'ok', count, landIds: completed });
+            log('收获', `收获完成 ${count} 块土地`, {
+                module: 'farm',
+                event: '收获作物',
+                result: 'ok',
+                count,
+                landIds: completed,
+                itemName: firstCropName(source, completed),
+            });
             actions.push(`收获${count}`);
             recordOperation('harvest', count);
             networkEvents.emit('farmHarvested', { count, landIds: completed, opType });
@@ -327,7 +347,11 @@ async function runFarmOperation(
 
     const state = getUserState();
     const status = analyzeLands(lands, isFirstFarmCheck, state.gid);
-    const socialEventItemIds: number[] = getCleanableFarmSocialEventItemIds(landsReply);
+    // 自动巡田的「一键务农」默认会连带清理农场里已放置的互动道具（烟花 / 小兔子 / 大葱），
+    // 于是刚放上去的烟花下一轮就被清掉，农场页也看不到待清理项。
+    // 打开 skip_auto_social_cleanup 后自动模式不再清理，留给农场主手动点燃；手动「一键务农」不受影响。
+    const skipAutoSocialCleanup = opType === 'all' && isAutomationOn('skip_auto_social_cleanup');
+    const socialEventItemIds: number[] = skipAutoSocialCleanup ? [] : getCleanableFarmSocialEventItemIds(landsReply);
     const hasTargetLandId = targetLandIdInput !== null
         && targetLandIdInput !== undefined
         && String(targetLandIdInput).trim() !== '';
@@ -385,21 +409,26 @@ async function runFarmOperation(
             const targetNeedsFarming = farmingLandIds.includes(targetLandId);
             farmingLandIds = targetNeedsFarming || socialEventItemIds.length > 0 ? [targetLandId] : [];
         } else if (socialEventItemIds.length > 0 && farmingLandIds.length === 0) {
-            // 青蛙属于农场级事件，但 Farming 仍需携带一块有效作物地；官方单点抓包也是该结构。
+            // 农场级社交道具（青蛙 / 烟花桶 / 小兔子 / 发疯大葱）不绑地块，
+            // 但 Farming 仍需携带一块有效作物地；官方单点抓包也是该结构。
             const fallbackLandId = status.growing[0] || status.harvestable[0] || status.dead[0] || 0;
             if (fallbackLandId > 0) farmingLandIds = [fallbackLandId];
         }
 
-        if (!skipOwnWeedBug && farmingLandIds.length > 0) {
+        // 跳过自家除草/除虫时仍要清理别人放的社交道具，否则道具会一直堆在农场里。
+        const shouldRunFarming = (!skipOwnWeedBug || socialEventItemIds.length > 0) && farmingLandIds.length > 0;
+        if (shouldRunFarming) {
             fertilizerSnapshot = undefined;
             try {
                 await farming(farmingLandIds, socialEventItemIds);
                 const parts: string[] = [];
-                if (status.needWeed.length) parts.push(`草${status.needWeed.length}`);
-                if (status.needBug.length) parts.push(`虫${status.needBug.length}`);
-                if (status.needWater.length) parts.push(`水${status.needWater.length}`);
-                if (status.needInteractionCleanup.length) parts.push(`道具${status.needInteractionCleanup.length}`);
-                if (socialEventItemIds.length) parts.push(`青蛙${socialEventItemIds.length}`);
+                if (!skipOwnWeedBug) {
+                    if (status.needWeed.length) parts.push(`草${status.needWeed.length}`);
+                    if (status.needBug.length) parts.push(`虫${status.needBug.length}`);
+                    if (status.needWater.length) parts.push(`水${status.needWater.length}`);
+                    if (status.needInteractionCleanup.length) parts.push(`道具${status.needInteractionCleanup.length}`);
+                }
+                if (socialEventItemIds.length) parts.push(`清理${socialEventItemIds.length}`);
                 actions.push(hasTargetLandId
                     ? `单点务农#${targetLandId}${parts.length ? `(${parts.join('/')})` : ''}`
                     : `一键务农${parts.join('/')}`);
@@ -510,7 +539,11 @@ async function runFarmOperation(
         const canApplyNormal = fertilizerConfig === 'normal'
             || fertilizerConfig === 'both'
             || fertilizerConfig === 'smart';
-        if (isAutomationOn('fertilizer_multi_season') && canApplyNormal) {
+        // 容器为空的结论还在有效期内：纯普通化肥策略下，连"检测哪些地仍可施"都不用问，
+        // 一整轮（AllLands 两次 + 每块地一次 Fertilize）直接省掉。both/smart 还顺带做有机肥，保留检测。
+        const skipRoundForEmptyContainer: boolean = fertilizerConfig === 'normal'
+            && isFertilizerContainerEmpty(NORMAL_FERTILIZER_ID);
+        if (isAutomationOn('fertilizer_multi_season') && canApplyNormal && !skipRoundForEmptyContainer) {
             try {
                 const latest = fertilizerSnapshot ?? (await getAllLands())?.lands;
                 const latestLands = Array.isArray(latest) ? latest : [];
@@ -539,8 +572,10 @@ async function runFarmOperation(
                         count: targets.length,
                         landIds: targets,
                     });
+// 施肥前拿到的最新地块直接复用，省掉一次 AllLands；
+                    // 同时清空快照，让后续催熟重新拉取施肥后的状态，别用过期地块。
                     fertilizerSnapshot = undefined;
-                    const result = await runFertilizerByConfig(targets, { reason: 'multi_season', propagateErrors });
+                    const result = await runFertilizerByConfig(targets, { reason: 'multi_season', propagateErrors, lands: latestLands });
                     if (result.normal > 0) actions.push(`补肥${result.normal}`);
                 }
             } catch (e: any) {

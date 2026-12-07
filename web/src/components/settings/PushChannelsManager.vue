@@ -3,7 +3,7 @@ import type { OfflineChannelConfig, OfflineConfig, PushChannelChange } from '@/s
 import { NCard } from 'naive-ui/es/card'
 import { NModal } from 'naive-ui/es/modal'
 import { NSwitch } from 'naive-ui/es/switch'
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import api, { getApiErrorMessage } from '@/api'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
@@ -15,6 +15,7 @@ import {
   PUSH_CHANNEL_OPTIONS,
   validateDingTalkWebhook,
 } from '@/stores/setting'
+import { useQqBotPushStore } from '@/stores/qqBotPush'
 import { useToastStore } from '@/stores/toast'
 
 interface ChannelListItem {
@@ -35,6 +36,7 @@ const emit = defineEmits<{
 }>()
 
 const toast = useToastStore()
+const qqBotStore = useQqBotPushStore()
 
 const listOpen = ref(false)
 const searchQuery = ref('')
@@ -91,6 +93,39 @@ const sortedChannelItems = computed<ChannelListItem[]>(() => {
   })
 })
 
+// ===== QQ 机器人推送：作为独立渠道出现在列表里，默认关闭，开启后才显示设置卡片 =====
+const qqBotEnabled = computed(() => qqBotStore.config.channelEnabled === true)
+const qqBotToggling = ref(false)
+const showQqBotRow = computed(() => {
+  const kw = searchQuery.value.trim().toLowerCase()
+  if (!kw)
+    return true
+  return 'qq 机器人推送'.includes(kw) || 'qqbot'.includes(kw) || 'QQ'.toLowerCase().includes(kw)
+})
+
+onMounted(() => { qqBotStore.ensureLoaded().catch(() => {}) })
+
+async function handleToggleQqBot(value?: boolean) {
+  if (qqBotToggling.value)
+    return
+  const next = Boolean(value)
+  qqBotToggling.value = true
+  try {
+    const ok = await qqBotStore.setChannelEnabled(next)
+    if (!ok) {
+      toast.error('保存 QQ 机器人推送开关失败')
+      return
+    }
+    toast.success(next ? '已启用 QQ 机器人推送，请到下方卡片填写 AppID / AppSecret' : '已停用 QQ 机器人推送')
+    if (next)
+      listOpen.value = false
+  } catch (e: any) {
+    toast.error(getApiErrorMessage(e, '保存 QQ 机器人推送开关失败'))
+  } finally {
+    qqBotToggling.value = false
+  }
+}
+
 const editingLabel = computed(() => editingChannel.value ? getPushChannelLabel(editingChannel.value) : '')
 const editingDocUrl = computed(() => editingChannel.value ? getPushChannelDocUrl(editingChannel.value) : '')
 const editingExisting = computed(() => editingChannel.value ? channelMap.value.get(editingChannel.value) || null : null)
@@ -99,12 +134,21 @@ const editingWasConfigured = computed(() => isPushChannelConfigured(editingExist
 const isDingTalk = computed(() => editingChannel.value === 'dingtalk')
 const isWebhook = computed(() => editingChannel.value === 'webhook')
 const isMeow = computed(() => editingChannel.value === 'meow')
-const usesEndpoint = computed(() => isWebhook.value || isDingTalk.value || isMeow.value)
+const isEmail = computed(() => editingChannel.value === 'email')
+const usesEndpoint = computed(() => isWebhook.value || isDingTalk.value || isMeow.value || isEmail.value)
 
-const endpointLabel = computed(() => isDingTalk.value ? 'Webhook 地址' : isMeow.value ? '接口地址（可选）' : '接口地址')
+const endpointLabel = computed(() => isDingTalk.value
+  ? 'Webhook 地址'
+  : isMeow.value
+    ? '接口地址（可选）'
+    : isEmail.value
+      ? '接收邮箱'
+      : '接口地址')
 const endpointPlaceholder = computed(() => isDingTalk.value
   ? '从钉钉群机器人设置页复制完整 Webhook'
-  : '接收消息的接口地址')
+  : isEmail.value
+    ? 'a@qq.com,b@example.com（多个用逗号或分号分隔）'
+    : '接收消息的接口地址')
 const tokenLabel = computed(() => isMeow.value ? '昵称' : 'Token')
 const tokenPlaceholder = computed(() => isMeow.value ? 'MeoW 注册昵称' : '接收端 token')
 
@@ -182,7 +226,9 @@ async function handleTestChannel() {
         ? '请填写 Webhook 接口地址'
         : isMeow.value
           ? '请填写 MeoW 昵称'
-          : '请填写接收端 Token'
+          : isEmail.value
+            ? '请填写至少一个有效的接收邮箱'
+            : '请填写接收端 Token'
     return
   }
   if (isDingTalk.value) {
@@ -230,7 +276,9 @@ function handleSaveChannel() {
         ? '请填写接口地址；如需移除该渠道，请点击左下角“清空配置”'
         : isMeow.value
           ? '请填写昵称；如需移除该渠道，请点击左下角“清空配置”'
-          : '请填写 Token；如需移除该渠道，请点击左下角“清空配置”'
+          : isEmail.value
+            ? '请填写接收邮箱；如需移除该渠道，请点击左下角“清空配置”'
+            : '请填写 Token；如需移除该渠道，请点击左下角“清空配置”'
     return
   }
 
@@ -368,6 +416,35 @@ function handleClearChannel() {
         />
 
         <div class="push-modal-list">
+          <div v-if="showQqBotRow" class="push-channel-row">
+            <button
+              type="button"
+              class="push-channel-row__main"
+              @click="handleToggleQqBot(!qqBotEnabled)"
+            >
+              <span class="push-channel-row__name">QQ 机器人推送</span>
+              <span
+                class="push-channel-row__state"
+                :class="qqBotEnabled
+                  ? 'push-channel-row__state--on'
+                  : 'push-channel-row__state--empty'"
+              >
+                {{ qqBotEnabled ? '已启用' : '未启用' }}
+              </span>
+            </button>
+            <div class="flex shrink-0 items-center gap-2">
+              <div class="inline-flex items-center">
+                <NSwitch
+                  :value="qqBotEnabled"
+                  :disabled="saving || qqBotToggling"
+                  aria-label="启用 QQ 机器人推送"
+                  size="small"
+                  @update:value="val => handleToggleQqBot(val)"
+                />
+              </div>
+            </div>
+          </div>
+
           <div
             v-for="item in sortedChannelItems"
             :key="item.value"
@@ -459,7 +536,7 @@ function handleClearChannel() {
         />
 
         <BaseInput
-          v-if="!isDingTalk"
+          v-if="!isDingTalk && !isEmail"
           id="push-channel-token"
           v-model="draftToken"
           :type="isMeow ? 'text' : 'password'"
@@ -468,7 +545,12 @@ function handleClearChannel() {
           :disabled="modalBusy"
         />
 
-        <template v-else>
+        <!-- 邮箱渠道没有 token，接收地址填在上面的 endpoint 里；这里只提醒发件方是全局的。 -->
+        <p v-if="isEmail" class="text-xs text-[var(--ui-muted)] leading-relaxed">
+          邮件通过管理员在「系统设置 → 邮件服务（SMTP）」中配置的发件邮箱发送；这里只填接收邮箱，多个地址用逗号或分号分隔。
+        </p>
+
+        <template v-if="isDingTalk">
           <BaseInput
             id="push-channel-secret"
             v-model="draftSecret"

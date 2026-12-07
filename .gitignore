@@ -3,8 +3,10 @@ node_modules/
 bun.lock
 
 # Build output
+# web/dist 必须随仓库分发：生产静态服务直接读它。若忽略整个目录，vite build 产出的
+# 带 hash 的入口 JS / 路由 chunk 就不会入库，生产拉取后 index.html 指向的 JS 不存在，
+# SPA fallback 返回 index.html（text/html）→ 浏览器严格 MIME 检查失败 → 首页空白。
 core/dist/
-web/dist/
 core/client.js
 
 # Runtime data (contains user credentials and logs)
@@ -62,3 +64,12 @@ protocol-captures/
 /releases/
 /packages/*/dist/
 .turbo/
+
+# 作物阶段贴图：2026-12-05 起量化压缩到 256 色后随仓库分发（9.1MB → 7.9MB），
+# 否则部署服务器没有图，农场页只能显示一张种子图，看不到生长阶段。
+# 原始 RGBA 版留在 tools/img/plant_images_orig（已忽略），需要时用于重新生成。
+
+# 本地素材包与工作区数据（体积大，不入库）
+/tools/img/
+/tools/json/
+/.workbuddy/

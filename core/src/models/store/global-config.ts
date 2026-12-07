@@ -1,11 +1,13 @@
-import type { GlobalConfig, LoginSettings, OfflineReminder, SystemConfig, UIConfig } from '../../types/config';
+import type { GlobalConfig, LoginSettings, OfflineReminder, QqBotPushConfig, SmtpConfig, SystemConfig, UIConfig } from '../../types/config';
 import { normalizeNotificationTypes } from '../../config/notification-types';
 import { isPushChannelConfigured, readPushChannels, singlePushChannel } from '../../config/push-channels';
+import { normalizeQqBotPushConfig } from '../../config/qq-bot-push';
 export {};
 
-const { DEFAULT_CLIENT_VERSION, DEFAULT_WX_CLIENT_VERSION, DEFAULT_TIME_ZONE, normalizeTimeZone, resolveClientVersionUpdatedAt } = require('../../config/config');
+const { DEFAULT_CLIENT_VERSION, DEFAULT_WX_CLIENT_VERSION, DEFAULT_TIME_ZONE, DEFAULT_AUTO_CODE_REFRESH, normalizeAutoCodeRefresh, normalizeTimeZone, resolveClientVersionUpdatedAt } = require('../../config/config');
 
 const sharedState = require('./shared-state');
+const DEFAULT_SMTP = { ...sharedState.globalConfig.smtp };
 
 const {
     DEFAULT_OFFLINE_REMINDER,
@@ -69,6 +71,40 @@ function getOfflineReminder(): OfflineReminder {
     return normalizeOfflineReminder(globalConfig.offlineReminder);
 }
 
+function getQqBotPush(): QqBotPushConfig {
+    return normalizeQqBotPushConfig(globalConfig.qqBotPush);
+}
+
+function setQqBotPush(cfg: Partial<QqBotPushConfig> | undefined): QqBotPushConfig {
+    const next = normalizeQqBotPushConfig({ ...getQqBotPush(), ...(cfg || {}) });
+    saveGlobalConfig({ qqBotPush: next });
+    return getQqBotPush();
+}
+
+function normalizeSmtp(input: unknown): SmtpConfig {
+    const src: Record<string, any> = (input && typeof input === 'object') ? input as Record<string, any> : {};
+    const fallback = DEFAULT_SMTP;
+    const port = Number.parseInt(src.port, 10);
+    return {
+        host: String(src.host !== undefined ? src.host : fallback.host).trim() || fallback.host,
+        port: Number.isFinite(port) && port > 0 && port < 65536 ? port : fallback.port,
+        secure: src.secure !== false,
+        user: String(src.user !== undefined ? src.user : fallback.user).trim(),
+        pass: String(src.pass !== undefined ? src.pass : fallback.pass),
+        fromName: String(src.fromName !== undefined ? src.fromName : fallback.fromName).trim() || fallback.fromName,
+    };
+}
+
+function getSmtp(): SmtpConfig {
+    return normalizeSmtp(globalConfig.smtp);
+}
+
+function setSmtp(cfg: Partial<SmtpConfig> | undefined): SmtpConfig {
+    const next = normalizeSmtp({ ...getSmtp(), ...(cfg || {}) });
+    saveGlobalConfig({ smtp: next });
+    return getSmtp();
+}
+
 function normalizeLoginSettings(input: unknown): LoginSettings {
     const src: Record<string, any> = (input && typeof input === 'object') ? input as Record<string, any> : {};
     return {
@@ -85,7 +121,11 @@ function getLoginSettings(): LoginSettings {
 
 function setLoginSettings(cfg: Partial<LoginSettings> | undefined): LoginSettings {
     const next = normalizeLoginSettings({ ...getLoginSettings(), ...(cfg || {}) });
-    if (next.qqQrLogin && (!next.napCatEndpoint || !next.napCatSignature)) {
+    // 部署侧已经自带 NapCat（compose 的 napcat profile 会注入 NAPCAT_LOGIN_ENABLED，
+    // 并且 NAPCAT_WEBUI_URL / NAPCAT_OPENAUTH_URL 就是取码链路真正使用的地址）时，
+    // 不再要求面板里重复填地址和签名——运行时取码只读这两个环境变量。
+    const napCatProvidedByHost = process.env.NAPCAT_LOGIN_ENABLED === 'true' || !!process.env.NAPCAT_WEBUI_URL;
+    if (next.qqQrLogin && !napCatProvidedByHost && (!next.napCatEndpoint || !next.napCatSignature)) {
         throw new Error('开启 QQ 扫码登录前，请配置 NapCat 接口地址和接口签名');
     }
     saveGlobalConfig({ loginSettings: next });
@@ -127,7 +167,15 @@ function setOfflineReminder(cfg: Partial<Omit<OfflineReminder, 'notificationType
 }
 
 function getSystemConfig(): SystemConfig | null {
-    return globalConfig.systemConfig ? { ...globalConfig.systemConfig } : null;
+    if (!globalConfig.systemConfig) return null;
+    const config = globalConfig.systemConfig;
+    return {
+        ...config,
+        // 旧配置没有该字段时默认开启，保证升级后重启自动生效。
+        autoCodeRefresh: normalizeAutoCodeRefresh(config.autoCodeRefresh),
+        // 旧配置没有该字段时默认开启：升级前用户从没关过这个开关。
+        autoStartAccounts: config.autoStartAccounts !== false,
+    };
 }
 
 function setSystemConfig(config: Partial<SystemConfig> | undefined): SystemConfig | null {
@@ -185,6 +233,14 @@ function setSystemConfig(config: Partial<SystemConfig> | undefined): SystemConfi
         os: deviceInfo.os,
         timeZone: normalizeTimeZone(config.timeZone || current?.timeZone || DEFAULT_TIME_ZONE),
         deviceInfo,
+        // 只改账号保活时不要把其它系统设置清零：缺字段时沿用已保存的值。
+        autoCodeRefresh: normalizeAutoCodeRefresh(config.autoCodeRefresh === undefined
+            ? (current?.autoCodeRefresh || DEFAULT_AUTO_CODE_REFRESH)
+            : config.autoCodeRefresh),
+        // 同上：缺字段沿用已保存值，避免只保存保活配置时把自动登录关掉。
+        autoStartAccounts: config.autoStartAccounts === undefined
+            ? (current?.autoStartAccounts !== false)
+            : config.autoStartAccounts === true,
     };
     saveGlobalConfig({ systemConfig: next });
     return { ...globalConfig.systemConfig };
@@ -193,8 +249,9 @@ function setSystemConfig(config: Partial<SystemConfig> | undefined): SystemConfi
 // Initialize on load
 const { loadGlobalConfig } = sharedState;
 loadGlobalConfig();
-// Apply offlineReminder normalization after load
+// Apply offlineReminder / qqBotPush normalization after load
 globalConfig.offlineReminder = normalizeOfflineReminder(globalConfig.offlineReminder);
+globalConfig.qqBotPush = normalizeQqBotPushConfig(globalConfig.qqBotPush);
 globalConfig.loginSettings = normalizeLoginSettings(globalConfig.loginSettings);
 if (sharedState.systemConfigMigrated && !process.env.FARM_ACCOUNT_ID) {
     saveGlobalConfig();
@@ -209,6 +266,10 @@ module.exports = {
     setLoginSettings,
     getOfflineReminder,
     setOfflineReminder,
+    getQqBotPush,
+    setQqBotPush,
+    getSmtp,
+    setSmtp,
     getSystemConfig,
     setSystemConfig,
 };
