@@ -37,8 +37,20 @@ jobs:
           fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          if ! git merge --no-ff --no-commit upstream/main; then
+          # The upstream rewrote history after the last integrated snapshot.
+          # Use that snapshot as the explicit three-way base, not the ancient common ancestor.
+          previous=0cc4a49dea069dd786b51ec29990aaa1160ef1c1
+          target=$(git rev-parse upstream/main)
+          merge_target=$target
+          if git merge-base --is-ancestor "$previous" HEAD && ! git merge-base --is-ancestor "$previous" "$target" && ! git merge-base --is-ancestor 0bab19302b872cc1839c00a251cb5ba2b68c023a HEAD; then
+            merge_target=$(git commit-tree "$(git rev-parse "$target^{tree}")" -p "$previous" -m "Temporary upstream snapshot for three-way integration")
+          fi
+          if ! git merge --no-ff --no-commit "$merge_target"; then
             git rev-parse -q --verify MERGE_HEAD > /dev/null
+          fi
+          # Record the real upstream commit as the merge parent.
+          if [[ "$merge_target" != "$target" ]]; then
+            printf '%s\n' "$target" > "$(git rev-parse --git-path MERGE_HEAD)"
           fi
           # Upstream and this fork both commit dist. Rebuild it from the merged source.
           git restore --source=upstream/main --staged --worktree -- core/client.js core/dist web/dist
