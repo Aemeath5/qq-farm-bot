@@ -53,7 +53,12 @@ jobs:
             printf '%s\n' "$target" > "$(git rev-parse --git-path MERGE_HEAD)"
           fi
           # Upstream and this fork both commit dist. Rebuild it from the merged source.
-          git restore --source=upstream/main --staged --worktree -- core/client.js core/dist web/dist
+          git rm -r -f --ignore-unmatch -- core/client.js core/dist web/dist
+          for path in core/client.js core/dist web/dist; do
+            if git cat-file -e "upstream/main:$path" 2>/dev/null; then
+              git restore --source=upstream/main --staged --worktree -- "$path"
+            fi
+          done
           conflicts=$(git diff --name-only --diff-filter=U)
           if [[ -n "$conflicts" ]]; then
             echo "Source conflicts require resolution:"
@@ -81,7 +86,9 @@ jobs:
           node -e "const f=require('./core/dist/config/ranch-automation').normalizeRanchSetting; for(let s=1;s<=3600;s++)require('node:assert/strict').equal(f('ranch_check_minutes',s/60),s/60)"
           docker compose config --quiet
           docker compose -f docker-compose.ghcr.yml config --quiet
-          git add -f -- core/client.js core/dist web/dist
+          for path in core/client.js core/dist web/dist; do
+            if [[ -e "$path" ]]; then git add -f -- "$path"; fi
+          done
 
       - name: Publish merged master
         if: steps.merge.outputs.changed == 'true'
