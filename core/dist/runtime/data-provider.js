@@ -36,6 +36,8 @@ function createDataProvider(options) {
     }
     return {
         resolveAccountId: (accountRef) => resolveAccountRefId(accountRef),
+        // 调试抓包：把裸发协议请求转发到指定账号的 worker（那里持有游戏连接）。
+        rawProto: (accountRef, service, method, payloadHex, timeoutMs) => callWorkerApi(resolveAccountRefId(accountRef), 'rawProto', service, method, payloadHex, timeoutMs),
         getStatus: (accountRef) => {
             const accountId = resolveAccountRefId(accountRef);
             if (!accountId)
@@ -173,6 +175,39 @@ function createDataProvider(options) {
         shareYishuHuanfuShop: (accountRef) => callWorkerApi(resolveAccountRefId(accountRef), 'shareYishuHuanfuShop'),
         forgetYishuHuanfuShareKey: (accountRef, gid) => (callWorkerApi(resolveAccountRefId(accountRef), 'forgetYishuHuanfuShareKey', gid)),
         importYishuHuanfuShareKey: (accountRef, gid, text) => (callWorkerApi(resolveAccountRefId(accountRef), 'importYishuHuanfuShareKey', gid, text)),
+        // 川蜀纪行 · 宠物旅行（活动 2026122501）。路由方法名与 activity-center 导出一一对应。
+        getTravelActivity: (accountRef) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelActivity'),
+        getTravelTrip: (accountRef) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelTrip'),
+        getTravelMemory: (accountRef) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelMemory'),
+        getTravelInvites: (accountRef) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelInvites'),
+        getTravelMap: (accountRef) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelMap'),
+        getTravelDiaries: (accountRef) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelDiaries'),
+        getTravelPass: (accountRef) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelPass'),
+        claimTravelPass: (accountRef) => callWorkerApi(resolveAccountRefId(accountRef), 'claimTravelPass'),
+        placeTravelItem: (accountRef, input) => (callWorkerApi(resolveAccountRefId(accountRef), 'placeTravelItem', input)),
+        sendTravelInvite: (accountRef, uid) => (callWorkerApi(resolveAccountRefId(accountRef), 'sendTravelInvite', uid)),
+        acceptTravelInvite: (accountRef, uid) => (callWorkerApi(resolveAccountRefId(accountRef), 'acceptTravelInvite', uid)),
+        claimTravelInitialItem: (accountRef) => callWorkerApi(resolveAccountRefId(accountRef), 'claimTravelInitialItem'),
+        claimTravelLetter: (accountRef) => callWorkerApi(resolveAccountRefId(accountRef), 'claimTravelLetter'),
+        /** 领取游历结算 / 游历日记奖励（TravelService.ClaimSettle，空请求） */
+        claimTravelSettle: (accountRef) => callWorkerApi(resolveAccountRefId(accountRef), 'claimTravelSettle'),
+        /** 行囊食物购买：goods_id 来自 Goods.json，num 是购买份数 */
+        buyTravelFood: (accountRef, goodsId, count) => (callWorkerApi(resolveAccountRefId(accountRef), 'buyTravelFood', goodsId, count)),
+        withdrawTravelDog: (accountRef) => callWorkerApi(resolveAccountRefId(accountRef), 'withdrawTravelDog'),
+        deployTravelDog: (accountRef, dogId) => callWorkerApi(resolveAccountRefId(accountRef), 'deployTravelDog', dogId),
+        /** 明信片碎片解锁 / 好友持卡查询（CardBookService） */
+        unlockTravelCard: (accountRef, cardId) => (callWorkerApi(resolveAccountRefId(accountRef), 'unlockTravelCard', cardId)),
+        getTravelCardHolders: (accountRef, cardId) => (callWorkerApi(resolveAccountRefId(accountRef), 'getTravelCardHolders', cardId)),
+        /** 明信片社交（CardBookService）：收件箱与赠卡/求卡/收赠卡/同意/谢绝/标已读 */
+        getTravelCardInbox: (accountRef) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelCardInbox'),
+        giftTravelCard: (accountRef, uid, cardId) => (callWorkerApi(resolveAccountRefId(accountRef), 'giftTravelCard', uid, cardId)),
+        requestTravelCard: (accountRef, uid, cardId) => (callWorkerApi(resolveAccountRefId(accountRef), 'requestTravelCard', uid, cardId)),
+        claimTravelCardGift: (accountRef, message) => (callWorkerApi(resolveAccountRefId(accountRef), 'claimTravelCardGift', message)),
+        agreeTravelCardRequest: (accountRef, message) => (callWorkerApi(resolveAccountRefId(accountRef), 'agreeTravelCardRequest', message)),
+        declineTravelCardRequest: (accountRef, message) => (callWorkerApi(resolveAccountRefId(accountRef), 'declineTravelCardRequest', message)),
+        markTravelCardsRead: (accountRef, ids) => (callWorkerApi(resolveAccountRefId(accountRef), 'markTravelCardsRead', ids)),
+        /** 四川图鉴进度奖励：target 是档位门槛（5/10/20/30/40） */
+        claimBookProgressReward: (accountRef, target) => (callWorkerApi(resolveAccountRefId(accountRef), 'claimBookProgressReward', target)),
         giftQixiSachet: (accountRef, friendGid, messageTextId = 15) => (callWorkerApi(resolveAccountRefId(accountRef), 'giftQixiSachet', friendGid, messageTextId)),
         exchangeWeatherCollectorBottle: (accountRef) => (callWorkerApi(resolveAccountRefId(accountRef), 'exchangeWeatherCollectorBottle')),
         getWeatherFriends: (accountRef) => (callWorkerApi(resolveAccountRefId(accountRef), 'getWeatherFriends')),
@@ -191,6 +226,11 @@ function createDataProvider(options) {
         getAutumnActivity: (accountRef, key) => callWorkerApi(resolveAccountRefId(accountRef), 'getAutumnActivity', key),
         operateAutumnActivity: (accountRef, key, action, input) => callWorkerApi(resolveAccountRefId(accountRef), 'operateAutumnActivity', key, action, input),
         getPropsShop: (accountRef) => callWorkerApi(resolveAccountRefId(accountRef), 'getPropsShop'),
+        getDecorState: (accountRef) => callWorkerApi(resolveAccountRefId(accountRef), 'getDecorState'),
+        getPetShop: (accountRef) => callWorkerApi(resolveAccountRefId(accountRef), 'getPetShop'),
+        getPetDecor: (accountRef) => callWorkerApi(resolveAccountRefId(accountRef), 'getPetDecor'),
+        equipSkin: (accountRef, skinId, slotType) => callWorkerApi(resolveAccountRefId(accountRef), 'equipSkin', skinId, slotType),
+        buyShopGoods: (accountRef, shopId, goodsId, price, buyNum) => callWorkerApi(resolveAccountRefId(accountRef), 'buyShopGoods', shopId, goodsId, price, buyNum),
         purchaseProps: (accountRef, goodsId, count, expectedOffer) => (callWorkerApi(resolveAccountRefId(accountRef), 'purchaseProps', goodsId, count, expectedOffer)),
         getMallCatalog: (accountRef, slotType, subSlotType) => (callWorkerApi(resolveAccountRefId(accountRef), 'getMallCatalog', slotType, subSlotType)),
         purchaseMallProduct: (accountRef, goodsId, count, slotType, expectedPrice) => (callWorkerApi(resolveAccountRefId(accountRef), 'purchaseMallProduct', goodsId, count, slotType, expectedPrice)),

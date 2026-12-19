@@ -302,6 +302,45 @@ function operateCollections(action, input = {}) {
         return setCollectionDisplay(input);
     throw collectionError('INVALID_ARGUMENT', '未知的藏品操作');
 }
+/**
+ * 文创藏品「自动激活」候选（自动化用，只读）：
+ * 川蜀文创所在的 category=1 系列里，0 星（未激活）且已解锁、材料足够的藏品。
+ * 只激活（0→1 星），不做后续升星——升星要花额外副本，留给用户手动决定。
+ * 复用 getCollectionsSnapshot 的并发合并，不额外打接口。
+ */
+async function getActivationCandidates() {
+    const snapshot = await getCollectionsSnapshot();
+    const out = [];
+    for (const series of snapshot?.series || []) {
+        for (const item of series.items || []) {
+            if (Number(item.starLevel) !== 0)
+                continue;
+            if (item.canUpgrade !== true)
+                continue;
+            out.push({
+                id: Number(item.id),
+                name: item.name,
+                starLevel: 0,
+                ownCount: item.ownCount,
+                seriesId: Number(series.id),
+                expectedCosts: (item.nextStarCosts || []).map((cost) => ({ itemId: Number(cost.itemId), count: Number(cost.count) })),
+            });
+        }
+    }
+    return out;
+}
+/**
+ * 藏品「评分奖励」自动领取候选（自动化用，只读）：
+ * 已达标（reached）但还没领（!claimed）的档位。评分奖励一次领取会打包所有达标档位，
+ * 所以这里只需判断「有没有可领的」，返回达标档位列表供日志展示；真正领取交给 claimCollectionRewards。
+ * 复用 getCollectionsSnapshot 的快照合并与 fresh 语义：激活藏品后总评分可能上升，这里读到的是最新评分。
+ */
+async function getScoreRewardCandidates() {
+    const snapshot = await getCollectionsSnapshot();
+    return (snapshot?.milestones || [])
+        .filter((row) => row.reached === true && row.claimed !== true)
+        .map((row) => ({ level: row.level, score: row.score }));
+}
 function getMutationCatalog() {
     const effects = mutants.filter((row) => !row.hide_ui).sort((a, b) => a.sort - b.sort).map((row) => {
         const [action, value] = String(row.actions).split(':').map(Number);
@@ -323,5 +362,5 @@ function getMutationCatalog() {
         })),
     };
 }
-module.exports = { reloadCollectionsConfigs, getCollectionsSnapshot, normalizeCollections, getMutationCatalog, prepareCollectionUpgrade, upgradeCollection, claimCollectionRewards, setCollectionDisplay, operateCollections };
+module.exports = { reloadCollectionsConfigs, getCollectionsSnapshot, normalizeCollections, getActivationCandidates, getScoreRewardCandidates, getMutationCatalog, prepareCollectionUpgrade, upgradeCollection, claimCollectionRewards, setCollectionDisplay, operateCollections };
 //# sourceMappingURL=collections.js.map

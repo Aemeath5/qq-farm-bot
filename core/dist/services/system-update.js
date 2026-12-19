@@ -14,6 +14,7 @@ function createUpdateError(message, statusCode = 400, code = 'SYSTEM_UPDATE_ERRO
     return Object.assign(new Error(message), { statusCode, code });
 }
 function defaultExecGit(cwd, args) {
+    const timeout = Number(process.env.QQ_FARM_GIT_EXEC_TIMEOUT_MS) || 120000;
     return new Promise((resolve, reject) => {
         execFile('git', args, {
             cwd,
@@ -22,7 +23,7 @@ function defaultExecGit(cwd, args) {
                 GIT_TERMINAL_PROMPT: '0',
                 LC_ALL: 'C',
             },
-            timeout: 25000,
+            timeout: Number.isFinite(timeout) && timeout > 0 ? timeout : 120000,
             maxBuffer: 2 * 1024 * 1024,
             windowsHide: true,
         }, (err, stdout, stderr) => {
@@ -34,6 +35,38 @@ function defaultExecGit(cwd, args) {
             reject(Object.assign(new Error(detail), { code: err.code || 'GIT_EXEC_FAILED' }));
         });
     });
+}
+function loadGithubProxyHelper() {
+    try {
+        // 运行目录是仓库 checkout 时可直接复用 tools 下的镜像配置；独立可执行文件里没有该文件，退回直连。
+        return require('../../../tools/github-proxy.cjs');
+    }
+    catch {
+        return null;
+    }
+}
+async function execGitNetworkWithGithubProxy(execGitFn, cwd, remote, args) {
+    const helper = loadGithubProxyHelper();
+    let remoteUrl = '';
+    try {
+        remoteUrl = (await execGitFn(cwd, ['remote', 'get-url', remote])).trim();
+    }
+    catch {
+        remoteUrl = '';
+    }
+    const attempts = helper
+        ? helper.githubFetchAttempts(remoteUrl, process.env)
+        : [{ proxy: '', args: [] }];
+    let lastError = null;
+    for (const attempt of attempts) {
+        try {
+            return await execGitFn(cwd, [...(attempt.args || []), ...args]);
+        }
+        catch (err) {
+            lastError = err;
+        }
+    }
+    throw lastError || new Error('Git 网络请求失败');
 }
 function resolveSourceRepoRoot(appRoot, explicitRoot) {
     const candidates = [];
@@ -462,7 +495,7 @@ function createSystemUpdateService(options = {}) {
             throw createUpdateError('当前分支未关联远程跟踪分支，或处于游离 HEAD 状态', 400, 'NO_UPSTREAM');
         }
         try {
-            await execGit(envInfo.repoRoot, ['fetch', '--prune', repo.remote]);
+            await execGitNetworkWithGithubProxy(execGit, envInfo.repoRoot, repo.remote, ['fetch', '--prune', repo.remote]);
             lastCheckedAt = now();
             lastCheckError = '';
         }
@@ -494,7 +527,7 @@ function createSystemUpdateService(options = {}) {
         }
         const fromCommit = repo.shortCommit;
         try {
-            await execGit(envInfo.repoRoot, ['pull', '--ff-only', repo.remote, repo.remoteBranch]);
+            await execGitNetworkWithGithubProxy(execGit, envInfo.repoRoot, repo.remote, ['pull', '--ff-only', repo.remote, repo.remoteBranch]);
             lastPulledAt = now();
         }
         catch (err) {
@@ -598,9 +631,11 @@ function createSystemUpdateService(options = {}) {
         if (!statusNow.needsApply) {
             return { job: null, status: statusNow };
         }
+        // 低内存/预构建部署不执行编译器：更新任务改为从 dist 分支同步已构建产物。
+        const prebuiltArgs = process.env.QQ_FARM_PREBUILT === '1' ? ['--skip-build'] : [];
         const initialJob = await launchDetachedControlJob({
             envInfo,
-            args: ['update', 'all'],
+            args: ['update', 'all', ...prebuiltArgs],
             jobIdPrefix: 'upd',
             phase: '正在准备更新',
             recentLine: '正在启动更新任务…',

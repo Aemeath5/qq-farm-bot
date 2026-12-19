@@ -22,6 +22,7 @@ const { createQixiActivityService } = require('./activity-center/qixi');
 const { createQingMeiActivityService } = require('./activity-center/qingmei');
 const { createYishuHuanfuActivityService } = require('./activity-center/yishuhuanfu');
 const { createPetDiaryService } = require('./activity-center/pet-diary');
+const { createTravelService } = require('./activity-center/travel');
 const { createEmptyCharityRedFlowerState, loadCharityRedFlowerState, mergeCharityRedFlowerStates, mergeConstellationStates, persistCharityRedFlowerState, stateRecordKey, loadConstellationState, persistConstellationState, stateFromDynamicNodes, stateWithNoClaimableDay, } = require('./activity-center-state');
 const MAX_SIGNED_INT64 = 9223372036854775807n;
 class ActivityBusinessError extends Error {
@@ -298,6 +299,7 @@ const { getCurrentQingMeiActivity, claimQingMeiDailySeed, startQingMeiBrew, cont
     activityWindowIsActive,
     serializeMutation,
     getActivityCenterSnapshot,
+    getUserState,
 });
 function readBagBalances(bagReply, currencyIds) {
     const requestedIds = new Set(currencyIds);
@@ -527,6 +529,21 @@ const yishuHuanfuService = createYishuHuanfuActivityService({
 async function getCurrentYishuHuanfuActivity() {
     return yishuHuanfuService.getCurrentYishuHuanfuActivity();
 }
+const travelService = createTravelService({
+    types,
+    sendMsgAsync,
+    getBag,
+    getBagItems,
+    getServerTimeSec,
+    int64String,
+    int64Number,
+    itemDto,
+    businessError,
+    serializeMutation,
+    // 明信片持卡回包（GetFriendCardCounts）只有 uid，没有昵称：缺名字时回退到好友列表。
+    // 好友列表自己会合并同优先级请求，这里按低优先级取，不抢巡田/活动的通道。
+    getFriendList: (forceSync, priority) => (require('./friend/api').getAllFriends(forceSync, priority)),
+});
 module.exports = {
     getPetDiary: petDiaryService.getPetDiary,
     operatePetDiary: petDiaryService.operatePetDiary,
@@ -585,5 +602,38 @@ module.exports = {
     shareYishuHuanfuShop: yishuHuanfuService.shareYishuHuanfuShop,
     importYishuHuanfuShareKey: yishuHuanfuService.importYishuHuanfuShareKey,
     forgetYishuHuanfuShareKey: yishuHuanfuService.forgetYishuHuanfuShareKey,
+    getTravelActivity: travelService.getTravelActivity,
+    getTravelTrip: travelService.getTravelTrip,
+    getTravelMemory: travelService.getTravelMemory,
+    getTravelInvites: travelService.getTravelInvites,
+    placeTravelItem: travelService.placeTravelItem,
+    sendTravelInvite: travelService.sendTravelInvite,
+    acceptTravelInvite: travelService.acceptTravelInvite,
+    claimTravelInitialItem: travelService.claimTravelInitialItem,
+    claimTravelLetter: travelService.claimTravelLetter,
+    claimTravelSettle: travelService.claimTravelSettle,
+    /** 行囊食物购买（TravelService.BuyGoods） */
+    buyTravelFood: travelService.buyTravelFood,
+    /** 明信片：碎片解锁 + 好友持卡查询（CardBookService） */
+    unlockTravelCard: travelService.unlockTravelCard,
+    getTravelCardHolders: travelService.getTravelCardHolders,
+    /** 明信片社交：收件箱 / 赠卡 / 求卡 / 收赠卡 / 同意 / 谢绝 / 标已读 */
+    getTravelCardInbox: travelService.getTravelCardInbox,
+    giftTravelCard: travelService.giftTravelCard,
+    requestTravelCard: travelService.requestTravelCard,
+    claimTravelCardGift: travelService.claimTravelCardGift,
+    agreeTravelCardRequest: travelService.agreeTravelCardRequest,
+    declineTravelCardRequest: travelService.declineTravelCardRequest,
+    markTravelCardsRead: travelService.markTravelCardsRead,
+    /** 图鉴进度只读快照（自动化用） */
+    getBookProgress: travelService.getBookProgress,
+    /** 四川图鉴进度奖励（CardBookService.ClaimBookProgressReward） */
+    claimBookProgressReward: travelService.claimBookProgressReward,
+    withdrawTravelDog: travelService.withdrawTravelDog,
+    deployTravelDog: travelService.deployTravelDog,
+    getTravelMap: travelService.getTravelMap,
+    getTravelDiaries: travelService.getTravelDiaries,
+    getTravelPass: travelService.getTravelPass,
+    claimTravelPass: travelService.claimTravelPass,
 };
 //# sourceMappingURL=activity-center.js.map

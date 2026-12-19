@@ -1089,9 +1089,8 @@ const localAutomationSettings = ref({
     solar_calendar_claim_events: true,
     solar_calendar_claim_seasons: true,
     solar_calendar_answer_quiz: true,
-    yishu_scan_friend_limit: 50,
-    yishu_scan_interval_minutes: 120,
-    yishu_sell_after_time: '14:00',
+    qingmei_auto_claim_seed: true,
+    qingmei_auto_brew_sell: true,
   },
   fertilizerBuyOrganicCount: 10,
   fertilizerBuyOrganicThresholdHours: 10,
@@ -1154,9 +1153,8 @@ function syncLocalAutomationSettings() {
         solar_calendar_claim_events: true,
         solar_calendar_claim_seasons: true,
         solar_calendar_answer_quiz: true,
-        yishu_scan_friend_limit: 50,
-        yishu_scan_interval_minutes: 120,
-        yishu_sell_after_time: '14:00',
+        qingmei_auto_claim_seed: true,
+        qingmei_auto_brew_sell: true,
       }
     }
     else {
@@ -1195,9 +1193,8 @@ function syncLocalAutomationSettings() {
         solar_calendar_claim_events: true,
         solar_calendar_claim_seasons: true,
         solar_calendar_answer_quiz: true,
-        yishu_scan_friend_limit: 50,
-        yishu_scan_interval_minutes: 120,
-        yishu_sell_after_time: '14:00',
+        qingmei_auto_claim_seed: true,
+        qingmei_auto_brew_sell: true,
       }
       localAutomationSettings.value.automation = {
         ...defaults,
@@ -3109,6 +3106,8 @@ onBeforeUnmount(() => {
   padding: 10px 12px;
   border: 1px solid var(--ui-border);
   border-radius: var(--ui-radius-control);
+  background: var(--ui-surface-strong);
+
   background: color-mix(in srgb, var(--ui-surface-strong) 58%, transparent);
 }
 
@@ -3192,6 +3191,8 @@ onBeforeUnmount(() => {
 }
 
 .settings-nav__item.is-active {
+  border-color: var(--ui-border);
+
   border-color: color-mix(in srgb, var(--ui-primary) 40%, var(--ui-border));
   color: var(--ui-primary);
   background: var(--ui-primary-soft);
@@ -3247,12 +3248,16 @@ onBeforeUnmount(() => {
   }
 
   .settings-nav__item:hover {
+    background: var(--ui-surface-soft);
+
     background: color-mix(in srgb, var(--ui-surface-soft) 70%, transparent);
   }
 
   .settings-nav__item.is-active {
     border-left-color: var(--ui-primary);
     color: var(--ui-ink);
+    background: var(--ui-primary-soft);
+
     background: color-mix(in srgb, var(--ui-primary-soft) 60%, transparent);
   }
 }
@@ -3322,6 +3327,8 @@ onBeforeUnmount(() => {
 }
 
 .update-state--ok {
+  background: var(--ui-primary-soft);
+
   background: color-mix(in srgb, var(--ui-primary) 13%, transparent);
   color: var(--ui-primary);
 }
@@ -3414,12 +3421,16 @@ onBeforeUnmount(() => {
 }
 
 .update-notice--warn {
+  border-color: var(--ui-border);
+
   border-color: color-mix(in srgb, var(--ui-warning) 35%, var(--ui-border));
   background: var(--ui-warning-soft);
   color: var(--ui-ink);
 }
 
 .update-notice--info {
+  border-color: var(--ui-border);
+
   border-color: color-mix(in srgb, var(--ui-blue) 30%, var(--ui-border));
   background: var(--ui-blue-soft);
   color: var(--ui-ink);
@@ -3495,14 +3506,20 @@ onBeforeUnmount(() => {
 }
 
 .update-job--running {
+  border-color: var(--ui-border);
+
   border-color: color-mix(in srgb, var(--ui-blue) 35%, var(--ui-border));
 }
 
 .update-job--succeeded {
+  border-color: var(--ui-border);
+
   border-color: color-mix(in srgb, var(--ui-primary) 35%, var(--ui-border));
 }
 
 .update-job--failed {
+  border-color: var(--ui-border);
+
   border-color: color-mix(in srgb, var(--ui-danger) 40%, var(--ui-border));
 }
 
@@ -3534,6 +3551,8 @@ onBeforeUnmount(() => {
   margin: 0;
   padding: 10px 12px;
   border-top: 1px solid var(--ui-border);
+  background: var(--ui-surface-soft);
+
   background: color-mix(in srgb, var(--ui-ink) 4%, transparent);
   color: var(--ui-muted);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;

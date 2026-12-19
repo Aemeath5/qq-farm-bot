@@ -9,18 +9,19 @@ const { performance } = require('node:perf_hooks');
 const { CONFIG } = require('../config/config');
 const { ensureDataDir, getResourcePath } = require('../config/runtime-paths');
 const { log, logWarn } = require('./utils');
+const { isVerbose } = require('./log-throttle');
 // 两端各自下发独立构建：
-//   QQ   v3.9.0.1796373278 / 161095 B / 424e69f4…（2026-12-04 23:39，QQEX 农场小程序
-//        解包目录 %APPDATA%\QQEX\miniapp\temps\miniapp_src\1112386029_3_<hash>\tsdk\tsdk.wasm，
-//        同目录 game.js 内的版本串即 v3.9.0.1796373278）
-//   微信  v3.9.0.1796372452 / 161023 B / 90bc7cad…（2026-12-04 客户端 1.18.0.4_20261201，微信 90 包 game.js + APP/tsdk/tsdk.wasm）
+//   QQ   v3.9.0.1797539261 / 160821 B / 788149d3…（2026-12-18 15:25，QQEX 农场小程序
+//        解包目录 %APPDATA%\QQEX\miniapp\temps\miniapp_src\1112386029_3_0241b435aa7926da11e29b9a0838b7b0\tsdk\tsdk.wasm，
+//        同目录 game.js 内的版本串即 v3.9.0.1797539261，对应客户端 1.18.2.24_20261218）
+//   微信  v3.9.0.1797585237 / 161019 B / 8d7225d9…（2026-12-18 客户端 1.18.2.25_20261218，微信 97 包 game.js + APP/tsdk/tsdk.wasm）
 // 二进制与版本号必须成对换：version 会被写进 wasm 内部再上报，
 // 只改其一会让 ACE 初始化直接失败。
-const TSDK_VERSION = 'v3.9.0.1796373278';
-const TSDK_SHA256 = '424e69f4da52ac7203881a8a39dbad0fa94025bbfe427da27690bba11256c973';
+const TSDK_VERSION = 'v3.9.0.1797539261';
+const TSDK_SHA256 = '788149d355a1e16252cc38e6f1cbad2af1a8b2ea56aa43288348d2138e66a60a';
 const TSDK_BUILDS = Object.freeze({
     qq: { file: 'tsdk.wasm', version: TSDK_VERSION, sha256: TSDK_SHA256 },
-    wx: { file: 'tsdk-wx.wasm', version: 'v3.9.0.1796372452', sha256: '90bc7cad94e5e59c576d2eef0efeb582824ab696002c96f7f42164ddb2df7e64' },
+    wx: { file: 'tsdk-wx.wasm', version: 'v3.9.0.1797585237', sha256: '8d7225d9b66fdd46287ff033f21e07ce3f7c7b41b72c71d0c23321548e204d92' },
 });
 const MINI_PROGRAM_APP_IDS = Object.freeze({
     qq: '1112386029',
@@ -109,7 +110,22 @@ class TsdkRuntime {
         if (this.warned.has(key))
             return;
         this.warned.add(key);
-        logWarn('ACE', message, { event: 'tsdk_host_limitation', feature: key, ...this.getDiagnostics() });
+        const diagnostics = this.getDiagnostics();
+        // 宿主能力缺失是环境事实，不是每次握手都需要重新知道的事情。
+        // 保留 version/ready/sha256 用于对账，绝对路径只在排查模式下带（它每台机器都一样长）。
+        if (!isVerbose())
+            delete diagnostics.wasmPath;
+        // 跨实例折叠：同进程里多个账号 worker 会各报一遍，1 小时内只留一条，
+        // ready 变化（能力被真正启用/关闭）当作新信息重新报。
+        logWarn('ACE', message, {
+            event: 'tsdk_host_limitation',
+            feature: key,
+            ...diagnostics,
+            throttle: {
+                key: `tsdk_host:${diagnostics.platform}:${key}:${diagnostics.ready ? 1 : 0}`,
+                windowMs: 60 * 60 * 1000,
+            },
+        });
     }
     recordUnsupportedAceVm(ptr) {
         this.unsupportedAceVmCalls += 1;

@@ -1,14 +1,19 @@
 <script setup lang="ts">
 import type { DogFoodInfo, PetInfo } from '@/stores/pet'
+import type { ActivityPetDto, PetShopGoodsDto } from '@/stores/commerce'
 import { useStorage } from '@vueuse/core'
 import { NButton } from 'naive-ui/es/button'
 import { NInputNumber } from 'naive-ui/es/input-number'
 import { NModal } from 'naive-ui/es/modal'
 import { storeToRefs } from 'pinia'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import CommerceItemImage from '@/components/commerce/CommerceItemImage.vue'
+import RarityStars from '@/components/commerce/RarityStars.vue'
+import ShopBuyDialog, { type BuyDialogItem } from '@/components/commerce/ShopBuyDialog.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import { useAccountStore } from '@/stores/account'
 import { useBagStore } from '@/stores/bag'
+import { useCommerceStore } from '@/stores/commerce'
 import { usePetStore } from '@/stores/pet'
 import { useStatusStore } from '@/stores/status'
 import { useToastStore } from '@/stores/toast'
@@ -18,6 +23,7 @@ const bagStore = useBagStore()
 const petStore = usePetStore()
 const statusStore = useStatusStore()
 const toastStore = useToastStore()
+const commerceStore = useCommerceStore()
 const { currentAccountId, currentAccount } = storeToRefs(accountStore)
 const { status, loading: statusLoading, realtimeConnected } = storeToRefs(statusStore)
 const {
@@ -35,6 +41,7 @@ const {
   giftError,
   error,
 } = storeToRefs(petStore)
+const { petShop, purchasingGoodsId, error: commerceStoreError } = storeToRefs(commerceStore)
 
 const useCounts = reactive<Record<number, number>>({})
 const tokenRef = useStorage('admin_token', '')
@@ -73,15 +80,89 @@ function formatProtectTime(timestamp: number) {
   return new Date(timestamp * 1000).toLocaleString('zh-CN', { hour12: false })
 }
 
-/** 稀有度配色：4+ 金、3 蓝、2 绿，其余灰。 */
+/** 稀有度配色，与图鉴色标一致：天工(4+)黄、珍品(3)紫、稀有(2)蓝、普通(1)绿。 */
 function rarityTone(pet: PetInfo) {
   if (pet.rarity >= 4)
     return 'is-gold'
   if (pet.rarity === 3)
-    return 'is-blue'
+    return 'is-violet'
   if (pet.rarity === 2)
+    return 'is-blue'
+  if (pet.rarity === 1)
     return 'is-green'
   return 'is-plain'
+}
+
+/** 星级颜色取品质色标，与品质标签同色（不再用官方 rarityColor 的橙色），保证星星与标签一致。 */
+function rarityAccent(rarity: number): string {
+  if (rarity >= 4)
+    return 'var(--ui-warning)'
+  if (rarity === 3)
+    return 'var(--ui-violet)'
+  if (rarity === 2)
+    return 'var(--ui-blue)'
+  if (rarity === 1)
+    return 'var(--ui-primary)'
+  return 'var(--ui-muted)'
+}
+
+/* —— 犬只购买 / 品质显示（本地补丁）：看护面板的 pet.id 即宠物店 goods.itemId —— */
+/** 在售犬只：按 itemId 索引宠物店商品（含货币图标、价格、限购）。 */
+const shopDogById = computed(() => {
+  const map = new Map<number, PetShopGoodsDto>()
+  for (const g of petShop.value?.dogs || [])
+    map.set(g.itemId, g)
+  return map
+})
+/** 活动限时犬只：按 itemId 索引（如护主犬、比熊犬）。 */
+const activityDogById = computed(() => {
+  const map = new Map<number, ActivityPetDto>()
+  for (const a of petShop.value?.activityPets || []) {
+    if (a.kind === 'dog')
+      map.set(a.itemId, a)
+  }
+  return map
+})
+function shopDogOf(pet: PetInfo) { return shopDogById.value.get(pet.id) }
+function activityDogOf(pet: PetInfo) { return activityDogById.value.get(pet.id) }
+
+/** 购买确认弹窗（复用商城购买弹窗，含货币图标/品质/价格/限购）。 */
+const buyShow = ref(false)
+const buyItem = ref<BuyDialogItem | null>(null)
+const buyGoods = ref<PetShopGoodsDto | null>(null)
+function openBuy(g: PetShopGoodsDto) {
+  buyGoods.value = g
+  buyItem.value = {
+    key: `pet-${g.id}`,
+    name: g.name,
+    image: g.image,
+    rarity: g.rarity,
+    rarityColor: g.rarityColor,
+    price: g.price,
+    currencyName: g.currency?.name || '金币',
+    currencyImage: g.currency?.image || '',
+    limitRemaining: g.limitCount ? Math.max(0, g.limitCount - g.bought) : null,
+    owned: g.owned,
+    // 每账号只能持有一只，购买时无需选数量
+    singleOnly: true,
+  }
+  buyShow.value = true
+}
+async function confirmBuy(count: number) {
+  const id = String(currentAccountId.value || '')
+  const g = buyGoods.value
+  if (!id || !g)
+    return
+  const ok = await commerceStore.buyShopGoods(id, 3, g, count)
+  if (ok) {
+    toastStore.success(`购买成功：${g.name}`)
+    buyShow.value = false
+    // 购买后刷新宠物列表（可能已拥有/可激活）与商店限购状态
+    await Promise.all([refreshPetInfo(), commerceStore.fetchPetShop(id)])
+  }
+  else {
+    toastStore.error(commerceStoreError.value || '购买失败')
+  }
 }
 
 function maxUsableCount(food: DogFoodInfo) {
@@ -168,8 +249,12 @@ async function loadPetInfo() {
     return
   if (!realtimeConnected.value)
     await statusStore.fetchStatus(id)
-  if (account.running && isConnected.value)
-    await petStore.fetchPetInfo(id)
+  if (account.running && isConnected.value) {
+    await Promise.all([
+      petStore.fetchPetInfo(id),
+      commerceStore.fetchPetShop(id), // 购买所需：货币图标/价格/限购/活动犬
+    ])
+  }
 }
 
 async function refreshPetInfo() {
@@ -282,7 +367,11 @@ watch(currentAccountId, () => {
                 <span class="pet-dot is-active" aria-hidden="true" />看家中
               </p>
               <h3>
-                {{ activeDog.name }}<span class="pet-rarity" :class="rarityTone(activeDog)">{{ activeDog.rarityLabel }}</span>
+                {{ activeDog.name }}
+                <span class="pet-home__rarity">
+                  <RarityStars :rarity="activeDog.rarity" :color="rarityAccent(activeDog.rarity)" :size="13" />
+                  <span class="pet-rarity" :class="rarityTone(activeDog)">{{ activeDog.rarityLabel }}</span>
+                </span>
               </h3>
               <ul class="pet-skills">
                 <li v-for="skill in activeDog.skills" :key="skill.name">
@@ -380,7 +469,6 @@ watch(currentAccountId, () => {
             </div>
             <div class="pet-row__name">
               <strong>{{ pet.name }}</strong>
-              <span class="pet-rarity" :class="rarityTone(pet)">{{ pet.rarityLabel }}</span>
               <span class="pet-row__status" :class="{ 'is-active': pet.active, 'is-owned': pet.owned || pet.activatable }">
                 <span class="pet-dot" :class="{ 'is-active': pet.active, 'is-owned': pet.owned || pet.activatable }" aria-hidden="true" />{{ dogStatusLabel(pet) }}
               </span>
@@ -393,8 +481,31 @@ watch(currentAccountId, () => {
               </li>
             </ul>
             <div class="pet-row__obtain">
-              <small>获得条件</small>
-              <p>{{ pet.obtainCondition || '—' }}</p>
+              <small>品质 / 获取方式</small>
+              <div class="pet-obtain-quality">
+                <RarityStars :rarity="pet.rarity" :color="rarityAccent(pet.rarity)" :size="12" />
+                <span class="pet-rarity" :class="rarityTone(pet)">{{ pet.rarityLabel }}</span>
+              </div>
+              <!-- 在售犬只：货币图标 + 价格 + 购买 -->
+              <template v-if="shopDogOf(pet)">
+                <div class="pet-obtain-price">
+                  <CommerceItemImage :src="shopDogOf(pet)!.currency?.image || ''" :alt="shopDogOf(pet)!.currency?.name || '金币'" size="sm" />
+                  <span>{{ shopDogOf(pet)!.price.toLocaleString() }}</span>
+                </div>
+                <NButton
+                  v-if="!pet.owned && shopDogOf(pet)!.unlocked" class="pet-obtain-buy" size="tiny" type="primary" secondary
+                  :disabled="!!purchasingGoodsId" :loading="purchasingGoodsId === shopDogOf(pet)!.id"
+                  @click="openBuy(shopDogOf(pet)!)">购买</NButton>
+                <span v-else class="pet-obtain-hint">{{ pet.owned ? '已拥有' : '未解锁' }}</span>
+              </template>
+              <!-- 活动限时犬只：限时活动获得标注（保留原获得条件描述） -->
+              <div v-else-if="activityDogOf(pet)" class="pet-obtain-activity">
+                <span class="pet-obtain-badge">限时活动获得</span>
+                <span v-if="activityDogOf(pet)!.acquire" class="pet-obtain-source">{{ activityDogOf(pet)!.acquire }}</span>
+                <p class="pet-obtain-desc">{{ pet.obtainCondition }}</p>
+              </div>
+              <!-- 其他情况保留原获得条件描述 -->
+              <p v-else class="pet-obtain-desc">{{ pet.obtainCondition || '—' }}</p>
             </div>
             <NButton
               class="pet-row__action" size="small"
@@ -434,6 +545,8 @@ watch(currentAccountId, () => {
         </li>
       </ul>
     </NModal>
+
+    <ShopBuyDialog v-model:show="buyShow" :item="buyItem" :pending="!!purchasingGoodsId" @confirm="confirmBuy" />
   </div>
 </template>
 
@@ -491,6 +604,11 @@ p {
   background: var(--ui-blue-soft);
 }
 
+.pet-rarity.is-violet {
+  color: var(--ui-violet);
+  background: var(--ui-violet-soft);
+}
+
 .pet-rarity.is-green {
   color: var(--ui-primary);
   background: var(--ui-primary-soft);
@@ -510,6 +628,8 @@ p {
 }
 
 .pet-dot.is-owned {
+  background: var(--ui-primary);
+
   background: color-mix(in srgb, var(--ui-primary) 60%, transparent);
 }
 
@@ -616,6 +736,14 @@ p {
   font-size: 20px;
   font-weight: var(--fw-700);
   line-height: 1.3;
+}
+
+.pet-home__rarity {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: var(--fw-600);
 }
 
 .pet-home__hint {
@@ -764,6 +892,8 @@ p {
   height: 6px;
   overflow: hidden;
   border-radius: 999px;
+  background: var(--ui-surface-soft);
+
   background: color-mix(in srgb, var(--ui-ink) 8%, transparent);
 }
 
@@ -1027,6 +1157,51 @@ p {
   color: var(--ui-ink);
   font-size: 12px;
   line-height: 1.6;
+}
+
+/* —— 品质 / 获取方式（本地补丁） —— */
+.pet-obtain-quality {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.pet-obtain-price {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--ui-warning, #e0a33e);
+  font-variant-numeric: tabular-nums;
+}
+.pet-obtain-buy {
+  margin-top: 2px;
+}
+.pet-obtain-hint {
+  font-size: 11px;
+  color: var(--ui-muted);
+}
+.pet-obtain-activity {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.pet-obtain-badge {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 8px;
+  font-size: 10px;
+  color: #fff;
+  background: linear-gradient(135deg, #b874d6, #7d5bd0);
+}
+.pet-obtain-source {
+  font-size: 11px;
+  color: var(--ui-muted);
+}
+.pet-obtain-desc {
+  font-size: 11px !important;
+  opacity: 0.75;
 }
 
 .pet-row__action {

@@ -80,21 +80,48 @@ export interface AutomationConfig {
   solar_calendar_claim_events?: boolean
   solar_calendar_claim_seasons?: boolean
   solar_calendar_answer_quiz?: boolean
-  yishu_claim_seed?: boolean
-  yishu_share?: boolean
-  yishu_auto_sell?: boolean
-  yishu_claim_commission?: boolean
-  yishu_sell_fallback_own?: boolean
-  yishu_scan_friend_limit?: number
-  yishu_scan_interval_minutes?: number
-  yishu_sell_min_count?: number
-  /** 到点之后才开始卖薯（"HH:MM"，空串 = 不限）。 */
-  yishu_sell_after_time?: string
+  qingmei_auto_claim_seed?: boolean
+  qingmei_auto_brew_sell?: boolean
   close_friend_auto_enabled?: boolean
   close_friend_auto_interval_minutes?: number
   close_friend_auto_gids?: string[]
   close_friend_auto_place_item?: boolean
   close_friend_auto_claim_reward?: boolean
+  /** 宠物旅行自动化（领奖 / 出游 / 买食物 / 看护换岗，默认全开） */
+  travel_auto_enabled?: boolean
+  travel_auto_claim_letter?: boolean
+  travel_auto_claim_settle?: boolean
+  travel_auto_claim_pass?: boolean
+  travel_auto_claim_initial?: boolean
+  /** @deprecated 已合并进 travel_auto_enabled，旧配置保留字段但界面不再展示 */
+  travel_auto_start_trip?: boolean
+  travel_auto_buy_food?: boolean
+  travel_auto_buy_allow_gold?: boolean
+  travel_auto_buy_allow_coupon?: boolean
+  travel_auto_buy_allow_diamond?: boolean
+  travel_auto_guard_swap?: boolean
+  /** 自动收取好友赠来的明信片（重复卡折成的碎片一并收下） */
+  travel_auto_claim_card?: boolean
+  /** 自动领取四川图鉴进度达标档位的奖励 */
+  travel_auto_claim_book_progress?: boolean
+  /** 文创藏品收集到后自动激活（0→1 星，只激活不升星） */
+  travel_auto_activate_collection?: boolean
+  /** 藏品评分达标后自动领取档位奖励（一次打包领所有达标档） */
+  travel_auto_claim_collection_score?: boolean
+  /** 看护剩余不足目标天数时自动补狗粮（背包优先，不足时按允许的币种买） */
+  pet_auto_feed?: boolean
+  /** 目标看护时长（天，1~30，默认 3） */
+  pet_auto_feed_target_days?: number
+  /** 允许用点券(1002)买狗粮；默认关，关闭时只认金币 */
+  pet_auto_feed_use_coupon?: boolean
+  /** 自动邀请同游：只邀请白名单里的好友，出发后 60 分钟窗口内有效 */
+  travel_auto_invite?: boolean
+  /** 自动接受同游邀请：只接受白名单里的好友 */
+  travel_auto_accept_invite?: boolean
+  /** 自动邀请白名单（好友 uid；空 = 一个都不邀请） */
+  travel_auto_invite_uids?: string[]
+  /** 自动接受白名单（好友 uid；空 = 一个都不接受） */
+  travel_auto_accept_uids?: string[]
 }
 
 export interface IntervalsConfig {

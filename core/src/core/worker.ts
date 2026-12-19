@@ -23,9 +23,11 @@ const { createScheduler, getSchedulerRegistrySnapshot } = require('../services/s
 const { checkDailyShareStatus, getShareDailyState } = require('../services/share');
 const { refreshActivityWindows } = require('../services/activity-windows');
 const { createSolarCalendarAutomation, isSolarCalendarAutomationEnabled, SOLAR_CALENDAR_CHECK_INTERVAL_MS } = require('../services/solar-calendar-auto');
+const { createQingMeiAutomation, isQingMeiAutomationEnabled, QINGMEI_CHECK_INTERVAL_MS } = require('../services/qingmei-auto');
 const { isRareShopAutomationEnabled } = require('../services/rare-shop-auto');
-const { startYishuTimer } = require('../services/yishuhuanfu-auto');
 const { startCloseFriendTimer } = require('../services/close-friend-auto');
+const { startTravelTimer } = require('../services/travel-auto');
+const { startPetCareTimer } = require('../services/pet-care-auto');
 const { resetSessionGains, recordOperation, initStatsWithPersistence, saveStats } = require('../services/stats');
 const { initStatusBar, setStatusPlatform, statusData } = require('../services/status');
 const { setRecordGoldExpHook } = require('../services/status');
@@ -60,6 +62,8 @@ const SOLAR_CALENDAR_CHECK_PHASE_MS = 19 * 60 * 1000;
 const MYSTERY_SHOP_CHECK_PHASE_MS = 37 * 60 * 1000;
 // 稀有商店 30 分钟一轮，相位取 7 分钟，避开节令(19)/神秘商人(37)。
 const RARE_SHOP_CHECK_PHASE_MS = 7 * 60 * 1000;
+// 琼酿换万金 10 分钟一轮，相位取 46 分钟，避开节令(19)/神秘商人(37)/稀有商店(7)/旅行(3) 的到期时刻。
+const QINGMEI_CHECK_PHASE_MS = 46 * 60 * 1000;
 
 if (parentPort && workerData && workerData.accountId && !process.env.FARM_ACCOUNT_ID) {
     process.env.FARM_ACCOUNT_ID = String(workerData.accountId);
@@ -643,8 +647,10 @@ function startBusinessLoops(): void {
     startMysteryShopTimer();
     startRareShopTimer();
     startSolarCalendarTimer();
-    startYishuTimer(workerScheduler, () => loginReady);
+    startQingMeiTimer();
     startCloseFriendTimer(workerScheduler, () => loginReady);
+    startTravelTimer(workerScheduler, () => loginReady);
+    startPetCareTimer(workerScheduler, () => loginReady);
 }
 
 function runMysteryShopTick(): Promise<void> {
@@ -715,6 +721,62 @@ function startSolarCalendarTimer(): void {
     workerScheduler.setIntervalTask('solar_calendar_interval', SOLAR_CALENDAR_CHECK_INTERVAL_MS, () => {
         runExclusiveAutomationTask('solar_calendar', runSolarCalendarTick).catch(() => null);
     }, { phaseMs: SOLAR_CALENDAR_CHECK_PHASE_MS });
+}
+
+let qingMeiAutomation: any = null;
+
+async function runQingMeiTick(): Promise<void> {
+    if (!loginReady) return;
+    const automation = getAutomation() || {};
+    if (!isQingMeiAutomationEnabled(automation)) return;
+    if (!qingMeiAutomation) {
+        const {
+            getCurrentQingMeiActivity,
+            claimQingMeiDailySeed,
+            startQingMeiBrew,
+            continueQingMeiBrew,
+            settleQingMeiBrew,
+        } = require('../services/activity-center');
+        const { getServerTimeSec } = require('../utils/utils');
+        qingMeiAutomation = createQingMeiAutomation({
+            getActivity: getCurrentQingMeiActivity,
+            claimSeed: claimQingMeiDailySeed,
+            startBrew: (ingredients: Array<{ uid: string, count: number }>) => startQingMeiBrew(ingredients),
+            continueBrew: continueQingMeiBrew,
+            settleBrew: settleQingMeiBrew,
+            getServerTimeSec,
+            log,
+        });
+    }
+    try {
+        await qingMeiAutomation.runQingMeiAutomation({
+            claimSeed: automation.qingmei_auto_claim_seed === true,
+            brewSell: automation.qingmei_auto_brew_sell === true,
+        });
+    } catch (e: any) {
+        log('活动', `琼酿换万金自动任务失败: ${e.message}`, {
+            module: 'activity',
+            event: '琼酿换万金自动',
+            result: 'error',
+        });
+    }
+}
+
+function stopQingMeiTimer(): void {
+    workerScheduler.clear('qingmei_initial');
+    workerScheduler.clear('qingmei_interval');
+}
+
+function startQingMeiTimer(): void {
+    stopQingMeiTimer();
+    if (!loginReady || !isQingMeiAutomationEnabled(getAutomation())) return;
+    // 首跑 260s，避开登录后节令/旅行/宠物等首轮同步。
+    workerScheduler.setTimeoutTask('qingmei_initial', 260000, () => {
+        runExclusiveAutomationTask('qingmei', runQingMeiTick).catch(() => null);
+    });
+    workerScheduler.setIntervalTask('qingmei_interval', QINGMEI_CHECK_INTERVAL_MS, () => {
+        runExclusiveAutomationTask('qingmei', runQingMeiTick).catch(() => null);
+    }, { phaseMs: QINGMEI_CHECK_PHASE_MS });
 }
 
 function applyRuntimeConfig(snapshot: any, syncNow: boolean = false): number {
@@ -794,8 +856,10 @@ function applyRuntimeConfig(snapshot: any, syncNow: boolean = false): number {
                 });
             }
             startSolarCalendarTimer();
-            startYishuTimer(workerScheduler, () => loginReady);
+            startQingMeiTimer();
             startCloseFriendTimer(workerScheduler, () => loginReady);
+            startTravelTimer(workerScheduler, () => loginReady);
+            startPetCareTimer(workerScheduler, () => loginReady);
         }
     }
 
@@ -1104,6 +1168,78 @@ function onKickout(payload: any): void {
     setTimeout(exitWorker, 300, 0);
 }
 
+/**
+ * 面板只读接口：只拉取游戏状态、不写任何服务端数据，可以与后台自动化任务并发执行。
+ * 它们不能排进 runExclusiveAutomationTask 的全局互斥队列——好友巡查 / 旅行自动化等
+ * 长任务会把队列占满，面板每个只读请求都要等「在途任务 + 排队任务 + 任务间 1.5s 强制间隔」，
+ * 个人页、宠物页打开就要等几十秒。真正需要互斥的操作（牧场场景切换等）在各自服务内部
+ * 已经自己拿了 runExclusiveAutomationTask，外层这层锁只对写操作有意义。
+ */
+const READ_ONLY_PANEL_METHODS: ReadonlySet<string> = new Set([
+    'rawProto',
+    'getDecorState',
+    'getPetShop',
+    'getPetDecor',
+    'getSchedulers',
+    'getAnalytics',
+    'getLands',
+    'getIllustratedSnapshot',
+    'getCollectionsSnapshot',
+    'getSolarCalendar',
+    'getFriends',
+    'getFriendsCache',
+    'getInteractRecords',
+    'getFriendLands',
+    'getFriendInteractionItems',
+    'getSelfInteractionItems',
+    'getSeeds',
+    'getBag',
+    'getBagSeeds',
+    'getDiamondBalance',
+    'getDogSkillGiftStatus',
+    'getPetInfo',
+    'getPetProtectLogs',
+    'getDailyGiftOverview',
+    'getRanchState',
+    'getRanchActivityDirectorySnapshot',
+    'getActivityDirectorySnapshot',
+    'getActivityCenterSnapshot',
+    'getCurrentSeasonEvent',
+    'getCurrentStellarActivity',
+    'getCurrentStarSandShop',
+    'getCurrentSolarTerms',
+    'getCurrentQixiActivity',
+    'getCurrentCharityRedFlowerActivity',
+    'getCurrentWeatherActivity',
+    'getCurrentQingMeiActivity',
+    'getCurrentYishuHuanfuActivity',
+    'getPetDiary',
+    'getPetDiaryRecords',
+    'getPetDiaryFriend',
+    'getTravelActivity',
+    'getTravelTrip',
+    'getTravelMemory',
+    'getTravelInvites',
+    'getTravelMap',
+    'getTravelDiaries',
+    'getTravelPass',
+    'getTravelCardHolders',
+    'getTravelCardInbox',
+    'getWeatherFriends',
+    'getAutumnActivity',
+    'getMugeActivity',
+    'getMilkTeaActivity',
+    'getShareRewardActivity',
+    'getPropsShop',
+    'getMallCatalog',
+    'getRareShop',
+    'getMysteryShop',
+    'getCloseFriendOverview',
+    'queryYishuHuanfuCatalog',
+    'queryYishuHuanfuRecords',
+    'queryYishuHuanfuShop',
+]);
+
 // 处理来自 Admin 面板的直接调用请求 (如: 购买种子、开关设置等)
 async function handleApiCall(msg: any): Promise<void> {
     const { id, method, args } = msg;
@@ -1118,7 +1254,7 @@ async function handleApiCall(msg: any): Promise<void> {
             if (!isRunning || shutdownStarted || !loginReady) {
                 throw new Error('账号未连接');
             }
-            await runExclusiveAutomationTask(`api:${method}`, async () => {
+            const dispatchPanelMethod = async () => {
                 if (!loginReady || shutdownStarted) throw new Error('账号未连接');
                 switch (method) {
                 case 'getRanchState':
@@ -1439,6 +1575,91 @@ async function handleApiCall(msg: any): Promise<void> {
                 case 'forgetYishuHuanfuShareKey':
                     result = await require('../services/activity-center').forgetYishuHuanfuShareKey(args[0]);
                     break;
+                // 川蜀纪行 · 宠物旅行（活动 2026122501）。服务端签名首参为 accountId 占位，worker 侧传 undefined。
+                case 'getTravelActivity':
+                    result = await require('../services/activity-center').getTravelActivity();
+                    break;
+                case 'getTravelTrip':
+                    result = await require('../services/activity-center').getTravelTrip();
+                    break;
+                case 'getTravelMemory':
+                    result = await require('../services/activity-center').getTravelMemory();
+                    break;
+                case 'getTravelInvites':
+                    result = await require('../services/activity-center').getTravelInvites();
+                    break;
+                case 'getTravelMap':
+                    result = await require('../services/activity-center').getTravelMap();
+                    break;
+                case 'getTravelDiaries':
+                    result = await require('../services/activity-center').getTravelDiaries();
+                    break;
+                case 'getTravelPass':
+                    result = await require('../services/activity-center').getTravelPass();
+                    break;
+                case 'claimTravelPass':
+                    result = await require('../services/activity-center').claimTravelPass();
+                    break;
+                case 'placeTravelItem':
+                    result = await require('../services/activity-center').placeTravelItem(undefined, args[0]);
+                    break;
+                case 'sendTravelInvite':
+                    result = await require('../services/activity-center').sendTravelInvite(undefined, args[0]);
+                    break;
+                case 'acceptTravelInvite':
+                    result = await require('../services/activity-center').acceptTravelInvite(undefined, args[0]);
+                    break;
+                case 'claimTravelInitialItem':
+                    result = await require('../services/activity-center').claimTravelInitialItem();
+                    break;
+                case 'claimTravelLetter':
+                    result = await require('../services/activity-center').claimTravelLetter();
+                    break;
+                case 'claimTravelSettle':
+                    result = await require('../services/activity-center').claimTravelSettle();
+                    break;
+                case 'buyTravelFood':
+                    result = await require('../services/activity-center').buyTravelFood(undefined, args[0], args[1]);
+                    break;
+                case 'withdrawTravelDog':
+                    result = await require('../services/activity-center').withdrawTravelDog();
+                    break;
+                case 'deployTravelDog':
+                    // 服务层签名是 (accountId, dogId)，accountId 由 worker 持有，
+                    // 这里必须显式占位，否则 dogId 会被塞进 accountId 槽变成 undefined。
+                    result = await require('../services/activity-center').deployTravelDog(undefined, args[0]);
+                    break;
+                case 'unlockTravelCard':
+                    result = await require('../services/activity-center').unlockTravelCard(undefined, args[0]);
+                    break;
+                case 'getTravelCardHolders':
+                    result = await require('../services/activity-center').getTravelCardHolders(args[0]);
+                    break;
+                case 'getTravelCardInbox':
+                    result = await require('../services/activity-center').getTravelCardInbox();
+                    break;
+                // 明信片社交：赠卡 / 求卡 / 收取赠卡 / 同意 / 谢绝 / 标已读（CardBookService）
+                case 'giftTravelCard':
+                    result = await require('../services/activity-center').giftTravelCard(undefined, args[0], args[1]);
+                    break;
+                case 'requestTravelCard':
+                    result = await require('../services/activity-center').requestTravelCard(undefined, args[0], args[1]);
+                    break;
+                case 'claimTravelCardGift':
+                    result = await require('../services/activity-center').claimTravelCardGift(undefined, args[0]);
+                    break;
+                case 'agreeTravelCardRequest':
+                    result = await require('../services/activity-center').agreeTravelCardRequest(undefined, args[0]);
+                    break;
+                case 'declineTravelCardRequest':
+                    result = await require('../services/activity-center').declineTravelCardRequest(undefined, args[0]);
+                    break;
+                case 'markTravelCardsRead':
+                    result = await require('../services/activity-center').markTravelCardsRead(undefined, args[0]);
+                    break;
+                case 'claimBookProgressReward':
+                    result = await require('../services/activity-center').claimBookProgressReward(undefined, args[0]);
+                    break;
                 case 'redeemGiftCode':
                     result = await require('../services/giftcode').redeemGiftCode(args[0]);
                     break;
@@ -1551,10 +1772,72 @@ async function handleApiCall(msg: any): Promise<void> {
                 case 'getSchedulers':
                     result = getSchedulerRegistrySnapshot();
                     break;
+                case 'getDecorState':
+                    result = await require('../services/skin-shop').getDecorState();
+                    break;
+                case 'getPetShop':
+                    result = await require('../services/skin-shop').getPetShop();
+                    break;
+                case 'getPetDecor':
+                    result = await require('../services/skin-shop').getPetDecor();
+                    break;
+                case 'equipSkin': {
+                    const skinId = Number(args && args[0]) || 0;
+                    const slotType = Number(args && args[1]) || 0;
+                    result = await require('../services/skin-shop').equipSkin(skinId, slotType);
+                    break;
+                }
+                case 'buyShopGoods': {
+                    const shopId = Number(args && args[0]) || 0;
+                    const goodsId = Number(args && args[1]) || 0;
+                    const price = Number(args && args[2]) || 0;
+                    const buyNum = Number(args && args[3]) || 0;
+                    result = await require('../services/skin-shop').buyShopGoods(shopId, goodsId, price, buyNum);
+                    break;
+                }
+                case 'rawProto': {
+                    // 调试抓包：在持有连接的 worker 线程裸发任意协议，返回原始回包 hex。
+                    // 仅用于本地验证字段语义，用完即从面板调用侧撤掉。
+                    const { sendMsgAsync } = require('../utils/network');
+                    const service = String((args && args[0]) || '');
+                    const methodName = String((args && args[1]) || '');
+                    const hex = String((args && args[2]) || '').replace(/[^0-9a-fA-F]/g, '');
+                    const timeoutMs = Math.min(Math.max(Number(args && args[3]) || 20000, 1000), 60000);
+                    if (!service || !methodName) throw new Error('rawProto: 缺少 service/method');
+                    const body = Buffer.from(hex, 'hex');
+                    let reply: Buffer = Buffer.alloc(0);
+                    let serverErrorCode = 0;
+                    let serverErrorMessage = '';
+                    try {
+                        const sent = await sendMsgAsync(service, methodName, body, timeoutMs);
+                        reply = Buffer.from((sent && sent.body) || []);
+                        serverErrorCode = Number((sent && sent.meta && sent.meta.error_code) || 0);
+                    } catch (e: any) {
+                        if (e && e.name === 'GatewayError') {
+                            serverErrorCode = Number(e.code) || 0;
+                            serverErrorMessage = String(e.errorMessage || '');
+                        } else {
+                            throw e;
+                        }
+                    }
+                    result = {
+                        service, method: methodName, sentLen: body.length, sentHex: body.toString('hex'),
+                        replyLen: reply.length, replyHex: reply.toString('hex'), replyB64: reply.toString('base64'),
+                        serverErrorCode, serverErrorMessage,
+                    };
+                    break;
+                }
                 default:
                     error = 'Unknown method';
                 }
-            });
+            };
+            if (READ_ONLY_PANEL_METHODS.has(method)) {
+                // 只读接口不进自动化互斥队列，立即执行；网络层前台班次自带保留槽位，
+                // 与后台自动化并发是安全的（详见 READ_ONLY_PANEL_METHODS 注释）。
+                await dispatchPanelMethod();
+            } else {
+                await runExclusiveAutomationTask(`api:${method}`, dispatchPanelMethod);
+            }
         }
     } catch (e: any) {
         error = {

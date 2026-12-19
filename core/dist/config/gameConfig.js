@@ -99,6 +99,52 @@ function scanPngIds(dir, target) {
             target.add(Number(filename.slice(0, -4)));
     }
 }
+function readJsonArrayFile(filePath) {
+    if (!fs.existsSync(filePath))
+        return null;
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return Array.isArray(parsed) ? parsed : null;
+}
+/**
+ * ItemInfo / Plant 这类按 id 索引的全量表：覆盖层可能来自较早一次官方资源同步，
+ * 如果它比内置表旧，直接整份覆盖会把新版本新增的种子/作物（例如 20017 黑布林种子）藏掉。
+ * 这里以内置表为底、覆盖层按 id 合并：覆盖层能更新已有条目和追加新条目，但不会删掉内置表已有条目。
+ */
+function readMergedConfigRows(builtinPath, overlayPath) {
+    const builtin = readJsonArrayFile(builtinPath);
+    let overlay = null;
+    if (fs.existsSync(overlayPath)) {
+        try {
+            overlay = readJsonArrayFile(overlayPath);
+        }
+        catch (e) {
+            console.warn(`[配置] 覆盖层 ${path.basename(overlayPath)} 解析失败，使用内置表:`, e.message);
+        }
+    }
+    if (!overlay)
+        return builtin;
+    if (!builtin)
+        return overlay;
+    const merged = builtin.slice();
+    const indexById = new Map();
+    for (let i = 0; i < merged.length; i++) {
+        const id = merged[i] && merged[i].id != null ? String(merged[i].id) : '';
+        if (id)
+            indexById.set(id, i);
+    }
+    for (const row of overlay) {
+        const id = row && row.id != null ? String(row.id) : '';
+        if (id && indexById.has(id)) {
+            merged[indexById.get(id)] = row;
+        }
+        else {
+            if (id)
+                indexById.set(id, merged.length);
+            merged.push(row);
+        }
+    }
+    return merged;
+}
 function loadConfigs() {
     const configDir = getResourcePath('gameConfig');
     const overlayDir = getGameConfigOverlayDir();
@@ -137,9 +183,9 @@ function loadConfigs() {
     }
     // 加载植物配置
     try {
-        const plantPath = resolveGameConfigFile('Plant.json');
-        if (fs.existsSync(plantPath)) {
-            plantConfig = JSON.parse(fs.readFileSync(plantPath, 'utf8'));
+        const plantRows = readMergedConfigRows(path.join(configDir, 'Plant.json'), path.join(overlayDir, 'Plant.json'));
+        if (plantRows) {
+            plantConfig = plantRows;
             plantMap.clear();
             seedToPlant.clear();
             fruitToPlant.clear();
@@ -228,9 +274,9 @@ function loadConfigs() {
     }
     // 加载物品配置（含种子/果实价格）
     try {
-        const itemInfoPath = resolveGameConfigFile('ItemInfo.json');
-        if (fs.existsSync(itemInfoPath)) {
-            itemInfoConfig = JSON.parse(fs.readFileSync(itemInfoPath, 'utf8'));
+        const itemRows = readMergedConfigRows(path.join(configDir, 'ItemInfo.json'), path.join(overlayDir, 'ItemInfo.json'));
+        if (itemRows) {
+            itemInfoConfig = itemRows;
             itemInfoMap.clear();
             seedItemMap.clear();
             for (const item of itemInfoConfig) {

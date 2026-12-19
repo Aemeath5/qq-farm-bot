@@ -2,8 +2,8 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import api from '@/api'
 
-export type ActivityTabKey = 'travel' | 'constellation' | 'shop' | 'solar' | 'qixi' | 'qingmei' | 'charity' | 'weather' | 'pet' | 'wish' | 'happy' | 'milk' | 'muge' | 'yishuhuanfu'
-export type ActivityGameplayKey = 'stellar' | 'qixi' | 'qingmei' | 'charity' | 'weather' | 'pet' | 'wish' | 'happy' | 'milk' | 'muge' | 'yishuhuanfu'
+export type ActivityTabKey = 'travel' | 'constellation' | 'shop' | 'solar' | 'qixi' | 'qingmei' | 'charity' | 'weather' | 'pet' | 'wish' | 'happy' | 'milk' | 'muge' | 'yishuhuanfu' | 'trip' | 'pass' | 'map' | 'memory'
+export type ActivityGameplayKey = 'stellar' | 'qixi' | 'qingmei' | 'charity' | 'weather' | 'pet' | 'wish' | 'happy' | 'milk' | 'muge' | 'yishuhuanfu' | 'chuanshu'
 export type ActivityVariant = 'blue' | 'violet' | 'gold' | 'green'
 export type ActivityRecord = Record<string, unknown>
 
@@ -558,9 +558,10 @@ export interface QingMeiActivityDto {
   ingredients: QingMeiIngredientDto[]
   balance: string | null
   balanceKnown: boolean
+  rewardBalance: string | null
+  rewardBalanceKnown: boolean
   baseGold: string
   basePrice: string
-  guaranteedPrice: string
   currentRound: number
   started: boolean
   maxRounds: number
@@ -1381,8 +1382,8 @@ function normalizeQingMei(value: unknown): QingMeiActivityDto | null {  if (!isR
   return {
     activityId: text(raw.activityId, raw.activity_id),
     dailyActivityId: text(raw.dailyActivityId, raw.daily_activity_id),
-    name: text(raw.name, '青酿换万金'),
-    title: text(raw.title, raw.name, '青酿换万金'),
+    name: text(raw.name, '琼酿换万金'),
+    title: text(raw.title, raw.name, '琼酿换万金'),
     startTime: toMilliseconds(first(raw.startTime, raw.start_time)),
     endTime: toMilliseconds(first(raw.endTime, raw.end_time)),
     rules: normalizeRules(raw.rules),
@@ -1405,9 +1406,10 @@ function normalizeQingMei(value: unknown): QingMeiActivityDto | null {  if (!isR
     }),
     balance: raw.balance === null || raw.balance === undefined ? null : text(raw.balance),
     balanceKnown: bool(raw.balanceKnown),
+    rewardBalance: raw.rewardBalance === null || raw.rewardBalance === undefined ? null : text(raw.rewardBalance),
+    rewardBalanceKnown: bool(raw.rewardBalanceKnown),
     baseGold: text(raw.baseGold),
     basePrice: text(raw.basePrice),
-    guaranteedPrice: text(raw.guaranteedPrice),
     currentRound: finiteNumber(raw.currentRound) || 0,
     started: bool(raw.started),
     maxRounds: finiteNumber(raw.maxRounds) || 3,
@@ -2070,6 +2072,8 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
   const actionError = ref('')
   const notice = ref('')
   const loadedAccountId = ref('')
+  /** 当前打开的活动详情 tab：写操作没回快照时只重读它，不重拉整份活动目录 */
+  const activeDetail = ref<{ accountId: string, gameplayKey: ActivityGameplayKey } | null>(null)
   const serverClockOffset = ref(0)
   const requestVersion = ref(0)
   const pendingLoads = new Map<string, Promise<boolean>>()
@@ -2206,6 +2210,15 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
     const clientStartedAt = Date.now()
     loading.value = true
     error.value = ''
+    activeDetail.value = { accountId: requestedAccountId, gameplayKey }
+    // 详情接口是合并进当前快照的：切到另一个账号时先清掉旧账号快照，
+    // 否则新账号请求失败、超时或尚未返回时会继续显示旧账号的“已领取”状态。
+    if (loadedAccountId.value !== requestedAccountId) {
+      snapshot.value = normalizeActivitySnapshot({})
+      loadedAccountId.value = ''
+      serverClockOffset.value = 0
+      clearWeatherFriends()
+    }
     try {
       let detail: unknown
       let detailKey: 'season' | 'qixi' | 'qingMei' | 'charity' | 'weather' | 'yishuHuanfu' | null = null
@@ -2386,26 +2399,46 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
         }
       }
       else {
-        // 这类写操作的接口不回快照，只能重拉活动目录（/activities）。
-        // 但目录里**没有**当前打开活动的详情（qixi / yishuHuanfu / charity …），
-        // 而 applySnapshot 是整份替换 —— 直接 load 会把详情清成 null，
-        // 页面就变成「目标单价 0、可用蜜薯 --、兑换商店未加载」的空壳。
-        // 所以先把已有的详情留一份，load 完再把丢掉的补回去。
-        const before = snapshot.value
-        const kept: Record<string, unknown> = {}
-        for (const key of DETAIL_SNAPSHOT_KEYS) {
-          const previous = (before as unknown as Record<string, unknown>)[key]
-          if (previous)
-            kept[key] = previous
+        // 这类写操作的接口不回快照。优先只重读当前活动详情；loadDetails 是合并式更新，
+        // 不会把别的 tab 数据清掉，也不必重拉整份 /activities 目录。
+        const detail = activeDetail.value
+        if (detail && detail.accountId === requestedAccountId) {
+          await loadDetails(requestedAccountId, detail.gameplayKey)
         }
-        await load(requestedAccountId, true)
-        const after = snapshot.value as unknown as Record<string, unknown>
-        const missing = Object.keys(kept).filter(key => !after[key])
-        if (missing.length > 0) {
-          const restored: Record<string, unknown> = { ...after }
-          for (const key of missing)
-            restored[key] = kept[key]
-          snapshot.value = restored as unknown as ActivityCenterSnapshotDto
+        else {
+          // 没有详情上下文时（例如从列表直接操作）才退回目录刷新，
+          // 并保留已有详情，避免 applySnapshot 整份替换后页面变空壳。
+          const before = snapshot.value
+          const kept: Record<string, unknown> = {}
+          for (const key of DETAIL_SNAPSHOT_KEYS) {
+            const previous = (before as unknown as Record<string, unknown>)[key]
+            if (previous)
+              kept[key] = previous
+          }
+          await load(requestedAccountId, true)
+          const after = snapshot.value as unknown as Record<string, unknown>
+          const missing = Object.keys(kept).filter(key => !after[key])
+          if (missing.length > 0) {
+            const restored: Record<string, unknown> = { ...after }
+            for (const key of missing)
+              restored[key] = kept[key]
+            snapshot.value = restored as unknown as ActivityCenterSnapshotDto
+          }
+        }
+      }
+      if (key === 'claimQingMeiSeed' && snapshot.value.qingMei) {
+        // 服务端提示“已经领取”（1034014）同样视为今日已领取，避免按钮一直停留在可领取。
+        const qingMei = snapshot.value.qingMei
+        snapshot.value = {
+          ...snapshot.value,
+          qingMei: {
+            ...qingMei,
+            dailySeed: { ...qingMei.dailySeed, claimed: true },
+            actions: {
+              ...qingMei.actions,
+              claimSeed: { enabled: false, available: false, availabilityKnown: true },
+            },
+          },
         }
       }
       if (key === 'claimCharityProgress') {

@@ -14,6 +14,7 @@ import { useFriendStore } from '@/stores/friend'
 import ActivityDirectoryPage from './activity-center/ActivityDirectoryPage.vue'
 import AutumnActivityPage from './activity-center/AutumnActivityPage.vue'
 import CharityActivityPage from './activity-center/CharityActivityPage.vue'
+import ChuanShuActivityPage from './activity-center/ChuanShuActivityPage.vue'
 import MilkTeaPage from './activity-center/MilkTeaPage.vue'
 import MugePage from './activity-center/MugePage.vue'
 import PetDiaryPage from './activity-center/PetDiaryPage.vue'
@@ -53,7 +54,7 @@ async function openActivity(activity: ActivityDirectoryItemDto) {
 
   selectedActivity.value = gameplay.module.key
   selectedInstanceId.value = activity.instanceId || activity.activityIds.find(id => ['2026092501', '2026110104'].includes(id)) || ''
-  if (['pet', 'wish', 'happy', 'milk', 'muge'].includes(gameplay.module.key))
+  if (['pet', 'wish', 'happy', 'milk', 'muge', 'chuanshu'].includes(gameplay.module.key))
     return
   const detailsLoaded = await activityStore.loadDetails(accountId(), gameplay.module.key)
   if (gameplay.module.key === 'qixi' && currentAccountId.value) {
@@ -76,6 +77,8 @@ watch(currentAccountId, () => {
   selectedActivity.value = null
   if (props.space === 'farm')
     activityStore.refresh(accountId())
+  else
+    activityStore.reset()
 }, { flush: 'post' })
 
 watch([notice, actionError], ([successMessage, failureMessage]) => {
@@ -155,6 +158,10 @@ onUnmounted(() => {
     v-else-if="selectedActivity === 'yishuhuanfu'"
     @back="goBack"
   />
+  <ChuanShuActivityPage
+    v-else-if="selectedActivity === 'chuanshu'"
+    @back="goBack"
+  />
   <WeatherActivityPage
     v-else-if="selectedActivity === 'weather'"
     @back="goBack"
@@ -172,6 +179,8 @@ onUnmounted(() => {
   border: 1px solid var(--ui-border);
   border-radius: var(--ui-radius-card);
   color: var(--ui-ink);
+  background: var(--ui-surface-solid);
+
   background: color-mix(in srgb, var(--ui-surface-solid) 58%, transparent);
   box-shadow: var(--ui-shadow-sm);
 }
@@ -317,6 +326,8 @@ onUnmounted(() => {
 
 .activity-entry--ended {
   border-color: rgba(89, 102, 97, 0.18);
+  background: var(--ui-surface-soft);
+
   background: color-mix(in srgb, var(--ui-surface-soft) 70%, transparent);
 }
 
@@ -431,6 +442,8 @@ onUnmounted(() => {
   overflow-y: auto;
   border: 1px solid var(--ui-border);
   border-radius: var(--ui-radius-card);
+  background: var(--ui-surface-solid);
+
   background: color-mix(in srgb, var(--ui-surface-solid) 54%, transparent);
   overscroll-behavior: contain;
   scrollbar-width: thin;
@@ -449,16 +462,24 @@ onUnmounted(() => {
   justify-content: space-between;
   gap: 8px;
   padding: 5px 10px;
+  border: 1px solid var(--ui-danger-soft);
+
   border: 1px solid color-mix(in srgb, var(--ui-danger) 20%, transparent);
   border-radius: 10px;
   color: var(--ui-danger);
+  background: var(--ui-danger-soft);
+
   background: color-mix(in srgb, var(--ui-danger-soft) 94%, transparent);
   font-size: 10px;
 }
 
 .activity-message.success {
+  border-color: var(--ui-primary-soft);
+
   border-color: color-mix(in srgb, var(--ui-primary) 20%, transparent);
   color: var(--ui-primary);
+  background: var(--ui-primary-soft);
+
   background: color-mix(in srgb, var(--ui-primary-soft) 94%, transparent);
 }
 

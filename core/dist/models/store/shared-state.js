@@ -3,7 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const notification_types_1 = require("../../config/notification-types");
 const push_channels_1 = require("../../config/push-channels");
 const qq_bot_push_1 = require("../../config/qq-bot-push");
-const { DEFAULT_TIME_ZONE, normalizeTimeZone, resolveClientVersion } = require('../../config/config');
+const { DEFAULT_TIME_ZONE, normalizeAutoCodeRefresh, normalizeTimeZone, resolveClientVersion } = require('../../config/config');
 const { getDataFile, ensureDataDir } = require('../../config/runtime-paths');
 const { createConfigStorage } = require('./config-storage');
 const { storageError } = require('../../services/json-db');
@@ -94,25 +94,48 @@ const DEFAULT_ACCOUNT_CONFIG = {
         solar_calendar_claim_events: true,
         solar_calendar_claim_seasons: true,
         solar_calendar_answer_quiz: true,
-        // 默认只做「领种子 + 分享」这两件零风险的事；自动卖薯要动别人的铺子额度，
-        // 默认也开，但好友都收满时默认兜底卖给自己，避免一批蜜薯烂在背包里。
-        yishu_claim_seed: true,
-        yishu_share: true,
-        yishu_auto_sell: true,
-        yishu_claim_commission: true,
-        yishu_sell_fallback_own: true,
-        yishu_scan_friend_limit: 50,
-        // 默认两小时比价一次：cmd 92 逐个查铺子比较重，间隔拉长可以少打网关。
-        yishu_scan_interval_minutes: 120,
-        yishu_sell_min_count: 1,
-        // 默认 14:00 开始卖：这个点好友大多已分享、暴击加成齐全，报价更高；空串 = 不限时段（用户可显式选）。
-        yishu_sell_after_time: '14:00',
+        qingmei_auto_claim_seed: true,
+        qingmei_auto_brew_sell: true,
         // 密友自动化默认关闭；开启后也只对用户显式选定的密友放道具。
         close_friend_auto_enabled: false,
         close_friend_auto_interval_minutes: 30,
         close_friend_auto_gids: [],
         close_friend_auto_place_item: true,
         close_friend_auto_claim_reward: true,
+        // 宠物旅行自动化：常驻玩法，功能开关默认全开；
+        // 买食物默认只花金币，点券 / 钻石要用户显式打开（1001/1002/1004）。
+        travel_auto_enabled: true,
+        travel_auto_claim_letter: true,
+        travel_auto_claim_settle: true,
+        travel_auto_claim_pass: true,
+        // 出行初始道具（见面礼）：幂等领取，默认开
+        travel_auto_claim_initial: true,
+        // 旧字段保留给已有配置；自动出游现在只由 travel_auto_enabled 控制
+        travel_auto_start_trip: true,
+        travel_auto_buy_food: true,
+        travel_auto_buy_allow_gold: true,
+        travel_auto_buy_allow_coupon: false,
+        travel_auto_buy_allow_diamond: false,
+        /** 高加点狗在看守时先收回，出发后让另一条狗接替看护 */
+        travel_auto_guard_swap: true,
+        /** 收件箱里的好友赠卡（含重复卡折成的碎片）默认自动收下 */
+        travel_auto_claim_card: true,
+        /** 图鉴进度达标就自动领取对应档位奖励（幂等，已领的不会重复发） */
+        travel_auto_claim_book_progress: true,
+        /** 文创藏品收集到后自动激活（0→1 星，只激活不额外升星） */
+        travel_auto_activate_collection: true,
+        /** 藏品评分达标后自动领取档位奖励（一次打包领所有达标档） */
+        travel_auto_claim_collection_score: true,
+        /** 看护剩余不足目标天数时自动补狗粮；30 分钟检查一次 */
+        pet_auto_feed: true,
+        pet_auto_feed_target_days: 3,
+        /** 允许用点券买狗粮：默认关，只花金币；钻石永不自动花 */
+        pet_auto_feed_use_coupon: false,
+        /** 同游邀请 / 接受默认关：必须先勾白名单，否则等于给全部好友发邀请 */
+        travel_auto_invite: false,
+        travel_auto_accept_invite: false,
+        travel_auto_invite_uids: [],
+        travel_auto_accept_uids: [],
     },
     plantingStrategy: 'max_exp',
     preferredSeedId: 0,
@@ -418,18 +441,8 @@ function normalizeAutomationValue(key, value, current) {
     if (key === 'fertilizer_smart_seconds') {
         return Math.max(30, Math.min(3600, Number(value) || 300));
     }
-    // 以薯换福的数值项：默认值是数字，这里必须显式夹取，否则会被下面的 `!!value` 折成 true。
-    if (key === 'yishu_scan_friend_limit') {
-        return Math.max(1, Math.min(200, Number.parseInt(String(value), 10) || 50));
-    }
-    if (key === 'yishu_scan_interval_minutes') {
-        return Math.max(5, Math.min(720, Number.parseInt(String(value), 10) || 120));
-    }
-    if (key === 'yishu_sell_min_count') {
-        return Math.max(1, Math.min(10000, Number.parseInt(String(value), 10) || 1));
-    }
-    // "HH:MM" 是字符串项，不夹取就会被折成 true，卖薯闸门直接失效。
-    if (key === 'yishu_sell_after_time' || key === 'rare_shop_execute_time') {
+    // "HH:MM" 是字符串项，不夹取就会被折成 true，闸门直接失效。
+    if (key === 'rare_shop_execute_time') {
         return normalizeAutomationTime(value);
     }
     // 稀有商店错峰是数字项，0 不能折成 false；false 读回来会在输入框里显示异常。
@@ -440,9 +453,19 @@ function normalizeAutomationValue(key, value, current) {
     if (key === 'close_friend_auto_interval_minutes') {
         return Math.max(5, Math.min(1440, Number.parseInt(String(value), 10) || 30));
     }
+    // 看护目标天数是数字项：不归一就会被 `!!value` 折成 true（等于 1 天）。
+    if (key === 'pet_auto_feed_target_days') {
+        return Math.max(1, Math.min(30, Math.floor(Number(value)) || 3));
+    }
     if (key === 'close_friend_auto_gids') {
         return Array.isArray(value)
             ? [...new Set(value.map(gid => String(gid).trim()).filter(gid => /^[1-9]\d*$/.test(gid)))]
+            : [];
+    }
+    // 同游邀请 / 接受白名单同理：数组项显式归一，别被末尾的 `!!value` 折成 true。
+    if (key === 'travel_auto_invite_uids' || key === 'travel_auto_accept_uids') {
+        return Array.isArray(value)
+            ? [...new Set(value.map(uid => String(uid).trim()).filter(uid => /^[1-9]\d{4,19}$/.test(uid)))]
             : [];
     }
     return !!value;
@@ -679,6 +702,11 @@ function loadGlobalConfig() {
                         deviceId: String(srcDevice.deviceId || 'DESKTOP-PC<WPC>').trim(),
                         userAgent: String(srcDevice.userAgent || '').trim(),
                     },
+                    // setSystemConfig 会把这两个字段写进 store.json，但这里的白名单没把它们
+                    // 带回来，于是每次重启都被静默重置成默认值：用户关掉「掉线自动重登」
+                    // （或「重启自动登录账号」）后，过一次启动就又变成开启。
+                    autoCodeRefresh: normalizeAutoCodeRefresh(data.systemConfig.autoCodeRefresh),
+                    autoStartAccounts: data.systemConfig.autoStartAccounts !== false,
                 };
                 systemConfigMigrated = savedTopVersion !== deviceClientVersion
                     || savedDeviceVersion !== deviceClientVersion

@@ -34,7 +34,8 @@ function mountDebugRoutes(app, ctx) {
         });
     });
     app.post('/api/debug/proto', async (req, res) => {
-        if (!getAccId(ctx, req)) {
+        const accId = getAccId(ctx, req);
+        if (!accId) {
             return res.status(400).json({ ok: false, error: 'Missing x-account-id' });
         }
         if (!isDebugProtoEnabled()) {
@@ -46,7 +47,15 @@ function mountDebugRoutes(app, ctx) {
         }
         try {
             const { service, method, payloadHex, timeoutMs } = req.body || {};
-            const data = await sendRawProto({ service, method, payloadHex, timeoutMs });
+            // 多账号架构下游戏连接挂在 worker 线程；主线程直接裸发会「连接未打开」。
+            // 优先经 worker 的 rawProto 转发，拿真实回包；worker 不可用再回退旧通道。
+            let data;
+            try {
+                data = await ctx.provider.rawProto(accId, service, method, payloadHex || '', timeoutMs || 25000);
+            }
+            catch (workerErr) {
+                data = await sendRawProto({ service, method, payloadHex, timeoutMs });
+            }
             return res.json({ ok: true, data });
         }
         catch (e) {

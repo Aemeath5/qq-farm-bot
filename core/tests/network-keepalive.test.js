@@ -64,8 +64,8 @@ test('heartbeat request body reproduces the official capture byte for byte', asy
 });
 
 test('default client version has a release timestamp', () => {
-    assert.equal(DEFAULT_CLIENT_VERSION, '1.18.0.6_20261201');
-    assert.equal(DEFAULT_CLIENT_VERSION_UPDATED_AT, 1796461158667);
+    assert.equal(DEFAULT_CLIENT_VERSION, '1.18.2.24_20261218');
+    assert.equal(DEFAULT_CLIENT_VERSION_UPDATED_AT, 1797577200000);
 });
 
 test('newer timestamp wins when resolving the client version', () => {
@@ -165,6 +165,13 @@ test('a background only backlog is not reported as gateway pressure', () => {
     assert.equal(countBlockingQueuedRequests(backgroundOnly), 0);
     assert.equal(shouldLogRequestPressure(backgroundOnly, 60000, 0), false);
     assert.equal(shouldLogRequestPressure([], 60000, 0), false);
+});
+
+test('a single queued request is normal serialization, not gateway pressure', () => {
+    const oneBackground = [{ requestClass: 'background' }, { requestClass: 'farm' }];
+
+    assert.equal(countBlockingQueuedRequests(oneBackground), 1);
+    assert.equal(shouldLogRequestPressure(oneBackground, 60000, 0), false, 'pending=1/queued=1 属常态，不刷告警');
 });
 
 test('undispatchable requests are reported once per throttle window', () => {

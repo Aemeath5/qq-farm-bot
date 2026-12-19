@@ -5,12 +5,12 @@ Object.defineProperty(exports, "__esModule", { value: true });
  */
 const protobufModule = require('protobufjs');
 const { getResourcePath } = require('../config/runtime-paths');
-const { log } = require('./utils');
+const { logDebug, log } = require('./utils');
 // Proto 根对象与所有消息类型
 let root = null;
 const types = {};
 async function loadProto() {
-    log('系统', '正在加载 Protobuf 定义...');
+    logDebug('系统', '正在加载 Protobuf 定义...');
     root = new protobufModule.Root();
     await root.load([
         getResourcePath('proto', 'game.proto'),
@@ -20,6 +20,8 @@ async function loadProto() {
         getResourcePath('proto', 'animalpb.proto'),
         getResourcePath('proto', 'homesteadpb.proto'),
         getResourcePath('proto', 'ranchpb.proto'),
+        getResourcePath('proto', 'ranchlabpb.proto'),
+        getResourcePath('proto', 'ranchdecorpb.proto'),
         getResourcePath('proto', 'plantpb.proto'),
         getResourcePath('proto', 'corepb.proto'),
         getResourcePath('proto', 'shoppb.proto'),
@@ -36,6 +38,7 @@ async function loadProto() {
         getResourcePath('proto', 'qqvippb.proto'),
         getResourcePath('proto', 'sharepb.proto'),
         getResourcePath('proto', 'illustratedpb.proto'),
+        getResourcePath('proto', 'cardbookpb.proto'),
         getResourcePath('proto', 'collectionpb.proto'),
         getResourcePath('proto', 'interactpb.proto'),
         getResourcePath('proto', 'activitypb.proto'),
@@ -60,6 +63,7 @@ async function loadProto() {
         getResourcePath('proto', 'giftcode.proto'),
         getResourcePath('proto', 'iaapb.proto'),
         getResourcePath('proto', 'closefriendpb.proto'),
+        getResourcePath('proto', 'travelpb.proto'),
     ], { keepCase: true });
     // 网关
     types.GateMessage = root.lookupType('gatepb.Message');
@@ -72,12 +76,68 @@ async function loadProto() {
     types.MilkTeaOperateReply = root.lookupType('gamepb.activitypb.MilkTeaOperateReply');
     types.MilkTeaGetGroupReply = root.lookupType('gamepb.activitypb.MilkTeaGetGroupReply');
     types.MilkTeaOperateRequest = root.lookupType('gamepb.activitypb.MilkTeaOperateRequest');
+    // 宠物旅行（字段号由抓包反解，见 docs/travel-protocols.md）
+    for (const name of [
+        'TravelData',
+        'GetTravelInfoRequest',
+        'GetTravelInfoReply',
+        'GetTravelRedDotReply',
+        'ClaimInitialItemRequest',
+        'ClaimInitialItemReply',
+        'GetMapRequest',
+        'GetMapReply',
+        'GetDiariesRequest',
+        'GetDiariesReply',
+        'ListSentInvitesRequest',
+        'ListSentInvitesReply',
+        'ListReceivedInvitesReply',
+        'TravelReceivedInvite',
+        'PlaceItemRequest',
+        'PlaceItemReply',
+        'SendInviteRequest',
+        'SendInviteReply',
+        'GrowthFundOperateRequest',
+        'ClaimLetterRequest',
+        'ClaimLetterReply',
+        'ClaimSettleRequest',
+        'ClaimSettleReply',
+    ]) {
+        types[`Travel${name}`] = root.lookupType(`gamepb.travelpb.${name}`);
+    }
+    // 明信片卡册（CardBookService）：字段号见 cardbookpb.proto 顶部抓包记录
+    for (const name of [
+        'GetCardBookRequest',
+        'GetCardBookReply',
+        'GetDailyQuotaRequest',
+        'GetDailyQuotaReply',
+        'GetFriendCardCountsRequest',
+        'GetFriendCardCountsReply',
+        'UnlockCardByFragmentRequest',
+        'UnlockCardByFragmentReply',
+        'GetCardInboxRequest',
+        'GetCardInboxReply',
+        'CardOrderRequest',
+        'GiftCardReply',
+        'RequestCardReply',
+        'ClaimCardGiftRequest',
+        'ClaimCardGiftReply',
+        'AgreeCardRequestRequest',
+        'AgreeCardRequestReply',
+        'RejectCardRequestRequest',
+        'RejectCardRequestReply',
+        'ClearNewCardsRequest',
+        'ClearNewCardsReply',
+        'ClaimBookProgressRewardRequest',
+        'ClaimBookProgressRewardReply',
+    ]) {
+        types[`CardBook${name}`] = root.lookupType(`gamepb.cardbookpb.${name}`);
+    }
     types.PlayerLoginRequest = root.lookupType('gamepb.userpb.PlayerLoginRequest');
     types.PlayerLoginReply = root.lookupType('gamepb.userpb.PlayerLoginReply');
     types.PlayerSceneLoginRequest = root.lookupType('gamepb.globalscenepb.PlayerSceneLoginRequest');
     types.PlayerSceneLoginReply = root.lookupType('gamepb.globalscenepb.PlayerSceneLoginReply');
     types.GlobalSceneUnlockNotify = root.lookupType('gamepb.globalscenepb.GlobalSceneUnlockNotify');
-    for (const namespace of ['animalpb', 'homesteadpb', 'ranchpb']) {
+    for (const namespace of ['animalpb', 'homesteadpb', 'ranchpb', 'ranchlabpb', 'ranchdecorpb']) {
         const definitions = root.lookup(`gamepb.${namespace}`);
         for (const definition of definitions.nestedArray) {
             if (definition instanceof protobufModule.Type)
@@ -459,8 +519,8 @@ async function loadProto() {
     types.ActiviesChangeNotify = root.lookupType('gamepb.activitypb.ActiviesChangeNotify');
     types.SkinChangeNotify = root.lookupType('gamepb.skinpb.SkinChangeNotify');
     types.WeatherChangeNotify = root.lookupType('gamepb.weatherpb.WeatherChangeNotify');
-    // Proto 加载完成
-    log('系统', 'Protobuf 定义加载完成');
+    // Proto 加载完成：属于每次进程启动都会出现的低价值流水，降到 debug。
+    logDebug('系统', 'Protobuf 定义加载完成', { protoTypes: Object.keys(types).length });
 }
 module.exports = { loadProto, types };
 //# sourceMappingURL=proto.js.map

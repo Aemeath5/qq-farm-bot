@@ -69,6 +69,12 @@ function isPendingShed(facility) {
 function canActivateShed(facility, level) {
     return level >= 21 && isPendingShed(facility);
 }
+function isPendingLab(facility) {
+    return facility.module_type === 10 && facility.facility_id === 8001001 && facility.state === 3;
+}
+function canActivateFacility(facility, level) {
+    return canActivateShed(facility, level) || (level >= 26 && isPendingLab(facility));
+}
 function facilityDto(facility, level) {
     const metadata = facilityMap.get(Number(facility.facility_id));
     const next = facilityMap.get(metadata?.next_facility_id);
@@ -79,8 +85,8 @@ function facilityDto(facility, level) {
     }) : [];
     return {
         id: quantity(facility.instance_id), facilityId: facility.facility_id,
-        name: metadata?.name || `设施${facility.facility_id}`, moduleType: facility.module_type,
-        state: facility.state, active: facility.state === 1, canActivate: canActivateShed(facility, level),
+        name: metadata?.name || `设施${facility.facility_id}`, description: metadata?.description || '', moduleType: facility.module_type,
+        state: facility.state, active: facility.state === 1, canActivate: canActivateFacility(facility, level),
         level: facility.level, capacity: facility.capacity, upgradeState: facility.upgrade_state,
         upgradeEndTime: Number(facility.upgrade_end_time),
         next: next ? { level: next.level, capacity: next.capacity, durationSec: next.upgrade_secs, requiredLevel: requirement ? Number(requirement[1]) : null, costs,
@@ -112,6 +118,10 @@ function shedAwaitingActivation(raw) {
     const { level } = levelInfo(Number(balance(raw.bag, 1102).total));
     return raw.cells.facilities.find((facility) => canActivateShed(facility, level));
 }
+function facilityAwaitingActivation(raw, instanceId) {
+    const { level } = levelInfo(Number(balance(raw.bag, 1102).total));
+    return raw.cells.facilities.find((facility) => (quantity(facility.instance_id) === instanceId && canActivateFacility(facility, level)));
+}
 function snapshot(raw) {
     const info = levelInfo(Number(balance(raw.bag, 1102).total));
     return {
@@ -120,7 +130,7 @@ function snapshot(raw) {
         buckets: [7003, 7004].map(id => ({ id, seconds: balance(raw.bag, id).total })),
         grass: balance(raw.bag, 7001).total,
         hourglassSeconds: balance(raw.bag, 1006).total,
-        facilities: raw.cells.facilities.filter((facility) => [6, 7, 8].includes(facility.module_type)).map((facility) => facilityDto(facility, info.level)),
+        facilities: raw.cells.facilities.filter((facility) => [6, 7, 8, 10].includes(facility.module_type)).map((facility) => facilityDto(facility, info.level)),
     };
 }
 function canLockRanchItem(item) {
@@ -243,7 +253,7 @@ async function ranchCareer(gid) {
     };
 }
 async function getState(view = 'animals', shopId, hostGid) {
-    if (!['animals', 'facilities', 'bag', 'shop', 'market', 'tasks', 'friends', 'illustrated', 'activities', 'cans', 'overview', 'mall'].includes(view))
+    if (!['animals', 'facilities', 'bag', 'shop', 'market', 'tasks', 'friends', 'illustrated', 'activities', 'cans', 'overview', 'mall', 'lab', 'decor'].includes(view))
         throw error('INVALID_ARGUMENT', '未知牧场页面');
     if (!isUnlocked())
         return { unlocked: false, sceneId: 2, reason: '牧场尚未解锁，请先在游戏中完成开启条件' };
@@ -271,6 +281,10 @@ async function getState(view = 'animals', shopId, hostGid) {
         }
         if (view === 'illustrated')
             state.book = await require('./book').getBook();
+        if (view === 'lab')
+            state.lab = await require('./lab').getLabInfo(raw);
+        if (view === 'decor')
+            state.decor = await require('./decor').getRanchDecorPanel(raw);
         if (view === 'activities') {
             state.dailyShare = require('./daily-share').getState();
             const reply = await rpc('activities', { game_scene_id: 2 });
@@ -302,5 +316,5 @@ async function resourceBalances(keys) {
         return keys.map(key => ({ ...balance(raw.bag, Number(key.slice(5))), name: itemDto({ id: key.slice(5), count: 0 }).name, source: 'ranch-bag', asOfMs: Date.now() }));
     });
 }
-module.exports = { getState, loadBag, loadRaw, isPendingShed, shedAwaitingActivation, snapshot, balance, bagItems, inventory, salePrices, taskList, catalog, market, readMarketRotation, canCatalog, ranchMallCatalog, canLockRanchItem, ranchCareer, resourceBalance, isRanchResource, resourceBalances, animalDto };
+module.exports = { getState, loadBag, loadRaw, isPendingShed, isPendingLab, shedAwaitingActivation, facilityAwaitingActivation, snapshot, balance, bagItems, inventory, salePrices, taskList, catalog, market, readMarketRotation, canCatalog, ranchMallCatalog, canLockRanchItem, ranchCareer, resourceBalance, isRanchResource, resourceBalances, animalDto };
 //# sourceMappingURL=state.js.map

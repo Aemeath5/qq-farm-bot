@@ -9,6 +9,7 @@ import api, { getApiErrorMessage } from '@/api'
 import CommerceItemImage from '@/components/commerce/CommerceItemImage.vue'
 import { useAccountStore } from '@/stores/account'
 import { useToastStore } from '@/stores/toast'
+import { visibleEvents } from '@/utils/solar-season'
 
 const { currentAccountId, currentAccount } = storeToRefs(useAccountStore())
 const connected = computed(() => !!currentAccount.value?.running)
@@ -26,7 +27,7 @@ let refreshedBoundary = 0
 useIntervalFn(() => tick.value = Date.now(), 1000)
 const now = computed(() => Number(data.value?.serverTime || 0) + (tick.value - receivedAt.value) / 1000)
 const season = computed(() => data.value?.seasons.find((v: any) => v.id === seasonId.value))
-const events = computed<any[]>(() => (data.value?.events || []).filter((v: any) => !season.value || season.value.eventIds.includes(v.id)))
+const events = computed<any[]>(() => visibleEvents(data.value?.events || [], season.value, data.value?.seasons || []))
 const question = computed(() => data.value?.events.find((v: any) => v.id === questionId.value))
 const nextBoundary = computed(() => {
   const snapshotTime = Number(data.value?.serverTime || 0)
@@ -379,6 +380,8 @@ onUnmounted(() => sequence++)
   background: var(--ui-surface-soft);
 }
 .season-tabs button.selected {
+  border-color: var(--ui-surface-soft);
+
   border-color: color-mix(in srgb, var(--ui-primary) 30%, transparent);
   color: var(--ui-primary);
   background: var(--ui-primary-soft);
@@ -464,6 +467,8 @@ onUnmounted(() => sequence++)
   box-shadow: var(--ui-shadow-sm);
 }
 .term--open {
+  border-color: var(--ui-border);
+
   border-color: color-mix(in srgb, var(--seal) 38%, var(--ui-border));
   box-shadow:
     inset 3px 0 0 var(--seal),
@@ -719,6 +724,8 @@ onUnmounted(() => sequence++)
     background 0.15s ease;
 }
 .answer-options label:hover {
+  border-color: var(--ui-surface-soft);
+
   border-color: color-mix(in srgb, var(--ui-primary) 45%, transparent);
 }
 .answer-options input {
@@ -742,6 +749,8 @@ onUnmounted(() => sequence++)
   background: var(--ui-primary-soft);
 }
 .answer-options label.correct {
+  border-color: var(--ui-primary);
+
   border-color: color-mix(in srgb, var(--ui-primary) 60%, var(--ui-border-strong));
 }
 .answer-options__text {
@@ -773,6 +782,8 @@ onUnmounted(() => sequence++)
 .answer-options label .answer-options__correct {
   padding: 2px 6px;
   border-radius: 4px;
+  color: var(--ui-primary);
+
   color: color-mix(in srgb, var(--ui-primary) 60%, var(--ui-ink));
   background: var(--ui-primary-soft);
   font-weight: var(--fw-600);

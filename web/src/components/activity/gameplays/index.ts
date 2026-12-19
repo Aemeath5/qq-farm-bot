@@ -1,6 +1,7 @@
 import type { ActivityGameplayModule, ResolvedActivityGameplay } from './types'
 import type { ActivityDirectoryItemDto, ActivityGameplayKey } from '@/stores/activity-center'
 import { charityGameplay } from './charity'
+import { chuanshuGameplay } from './chuanshu'
 import { petGameplay } from './pet'
 import { qingMeiGameplay } from './qingmei'
 import { qixiGameplay } from './qixi'
@@ -20,6 +21,7 @@ const gameplayModules: Record<ActivityGameplayKey, ActivityGameplayModule> = {
   charity: charityGameplay,
   weather: weatherGameplay,
   yishuhuanfu: yishuHuanfuGameplay,
+  chuanshu: chuanshuGameplay,
 }
 
 function inferGameplayKey(activity: ActivityDirectoryItemDto): ActivityGameplayKey | null {
@@ -39,6 +41,8 @@ function inferGameplayKey(activity: ActivityDirectoryItemDto): ActivityGameplayK
     return 'qingmei'
   if (activity.detailTarget === 'yishuhuanfu')
     return 'yishuhuanfu'
+  if (activity.detailTarget === 'trip' || activity.detailTarget === 'pass' || activity.detailTarget === 'map' || activity.detailTarget === 'memory')
+    return 'chuanshu'
   if (activity.detailTarget === 'travel' || activity.detailTarget === 'constellation' || activity.detailTarget === 'shop' || activity.detailTarget === 'solar')
     return 'stellar'
 
@@ -49,19 +53,23 @@ function inferGameplayKey(activity: ActivityDirectoryItemDto): ActivityGameplayK
     return 'weather'
   if (['2026081800', '2026081801', '2026081802'].some(id => activityIds.has(id)))
     return 'qixi'
-  if (['2026081200', '2026081201', '2026081202'].some(id => activityIds.has(id)))
+  if (['2026081200', '2026081201', '2026081202', '2026121700', '2026121701', '2026121702'].some(id => activityIds.has(id)))
     return 'qingmei'
   if (['2026090900', '2026090901'].some(id => activityIds.has(id)))
     return 'charity'
   if (['2026111707', '2026111708', '2026111709'].some(id => activityIds.has(id)))
     return 'yishuhuanfu'
+  if (['2026122500', '2026122501'].some(id => activityIds.has(id)))
+    return 'chuanshu'
 
   const name = activity.name.trim()
+  if (name.includes('川蜀'))
+    return 'chuanshu'
   if (name.includes('雨落成诗'))
     return 'weather'
   if (name.includes('鹊桥寄情'))
     return 'qixi'
-  if (name.includes('青梅') || name.includes('青酿'))
+  if (name.includes('青梅') || name.includes('青酿') || name.includes('琼酿') || name.includes('黑布林'))
     return 'qingmei'
   if (name.includes('公益小红花'))
     return 'charity'
