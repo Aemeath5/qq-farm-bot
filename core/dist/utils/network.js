@@ -18,7 +18,7 @@ const { GatewayTokenProvider } = require('./gateway-token');
 const { MAX_HEARTBEAT_MISSES, shouldTerminateForHeartbeat } = require('./keepalive-policy');
 const { countBlockingQueuedRequests, shouldLogRequestPressure } = require('./request-pressure');
 const { LOW_PRIORITY_IDLE_POLL_MS, LOW_PRIORITY_IDLE_WAIT_MAX_MS, LOW_PRIORITY_QUEUE_WAIT_MS, isGatewayIdleForLowPriority, } = require('./low-priority-gate');
-const { describeRequestClassMarker, isClassQueueFull, maxQueuedForClass, resolveRequestClass, selectDispatchIndex, } = require('./request-priority');
+const { backgroundPacingWaitMs, describeRequestClassMarker, isBackgroundPacedClass, isClassQueueFull, maxQueuedForClass, resolveRequestClass, selectDispatchIndex, } = require('./request-priority');
 const { getAmbientRequestClass } = require('./request-context');
 const { TRAFFIC_STATS_LOG_INTERVAL_MS, TRAFFIC_QUIET_REPORT_INTERVAL_MS, createTrafficMeter, isTrafficCongested, formatCompact, mergeWindowStats } = require('./traffic-meter');
 const { createStallProbe } = require('./stall-probe');
@@ -67,6 +67,7 @@ const MAX_DESCRIBED_PENDING_REQUESTS = 6;
 let nextRequestId = 1;
 let wsErrorState = { code: 0, at: 0, message: '' };
 let lastRequestPressureLogAt = 0;
+let lastBackgroundSentMono = 0;
 const networkScheduler = createScheduler('network');
 const gatewayTokens = new GatewayTokenProvider();
 let lastHeartbeatMono = performance.now();
@@ -153,23 +154,32 @@ function takeDispatchableRequest() {
             requestQueue.splice(index, 1);
     }
     if (requestQueue.length === 0)
-        return null;
+        return {};
     const index = selectDispatchIndex(requestQueue, Array.from(pendingCallbacks.values()), performance.now());
     if (index < 0)
-        return null;
-    return requestQueue.splice(index, 1)[0];
+        return {};
+    const candidate = requestQueue[index];
+    const waitMs = backgroundPacingWaitMs(candidate.requestClass, lastBackgroundSentMono, performance.now());
+    if (waitMs > 0)
+        return { waitMs };
+    return { request: requestQueue.splice(index, 1)[0] };
 }
 function drainRequestQueue() {
     while (requestQueue.length > 0) {
-        const request = takeDispatchableRequest();
-        if (!request)
+        const { request, waitMs } = takeDispatchableRequest();
+        if (!request) {
+            if (waitMs)
+                networkScheduler.setTimeoutTask('background_pace', waitMs, () => drainRequestQueue());
             break;
+        }
         if (!isCurrentConnection(request.context) || request.context.phase !== 'online') {
             settleQueuedRequest(request, new Error(`连接未打开: ${request.methodName}`));
             continue;
         }
         const seq = clientSeq;
         request.seq = seq;
+        if (isBackgroundPacedClass(request.requestClass))
+            lastBackgroundSentMono = performance.now();
         const pending = request.expectReply ? {
             serviceName: request.serviceName,
             methodName: request.methodName,
@@ -1119,6 +1129,7 @@ function clearNetworkRuntime(reason) {
     rejectAllQueuedRequests(`请求已中断: ${reason}`);
     rejectAllPendingRequests(`请求已中断: ${reason}`);
     networkScheduler.clearAll();
+    lastBackgroundSentMono = 0;
     stopAceRuntime(true);
     gatewayTokens.clear();
     invalidateLandForecast();

@@ -1037,12 +1037,25 @@ function createTravelService(deps) {
          *
          * 现在改成放进下面的 batch 里串行执行，读请求严格一条一条来。
          */
-        const readCollectionsLive = () => (needMemory
-            ? require('../collections').getCollectionsSnapshot().catch((cause) => {
-                logWarn('活动', `文创藏品实时状态读取失败，回退背包计数：${cause?.message || cause}`, { module: 'activity-center' });
+        const readCollectionsLive = async () => {
+            if (!needMemory)
                 return null;
-            })
-            : Promise.resolve(null));
+            let lastError = null;
+            // 藏品激活后会从背包消耗，读不到实时状态就会把已点亮的文创藏品误判成未收集；
+            // 这里串行放在主 batch 之后并重试一次，避免与 GetTravelInfo/GetTravelMap 挤在一起超时。
+            for (let attempt = 0; attempt < 2; attempt += 1) {
+                try {
+                    const snapshot = await require('../collections').getCollectionsSnapshot();
+                    if (snapshot)
+                        return snapshot;
+                }
+                catch (cause) {
+                    lastError = cause;
+                }
+            }
+            logWarn('活动', `文创藏品实时状态读取失败，回退背包计数：${lastError?.message || lastError}`, { module: 'activity-center' });
+            return null;
+        };
         const batch = async (tasks) => {
             const results = [];
             for (let i = 0; i < tasks.length; i += TRAVEL_READ_BATCH_SIZE) {
@@ -1071,7 +1084,7 @@ function createTravelService(deps) {
             return results;
         };
         const EMPTY_BOOK = { owned: new Set(), counts: new Map(), fresh: new Set(), claimed: new Set() };
-        const [data, bagItems, guardDogId, cardQuota, diaries, bookOwned, travelMap, collectionSnapshot] = await batch([
+        const [data, bagItems, guardDogId, cardQuota, diaries, bookOwned, travelMap] = await batch([
             { run: () => readInfo(), fallback: null, required: true },
             { run: () => readBagItems(), fallback: [] },
             { run: needTrip ? () => readGuardDogId() : async () => '', fallback: '' },
@@ -1079,12 +1092,13 @@ function createTravelService(deps) {
             { run: needMemory ? () => readDiaries() : async () => [], fallback: [] },
             { run: needMemory ? () => readCardBookOwned() : async () => EMPTY_BOOK, fallback: EMPTY_BOOK },
             { run: needMemory ? () => getTravelMap() : async () => ({ ok: true, cities: [] }), fallback: { ok: true, cities: [] } },
-            { run: () => readCollectionsLive(), fallback: null },
         ]);
+        const collectionSnapshot = await readCollectionsLive();
         const liveCollections = new Map();
         for (const series of collectionSnapshot?.series || []) {
             for (const item of series.items || []) {
-                liveCollections.set(String(item.id), { ...item, count: Number(item.ownCount || 0), owned: Boolean(item.activated) || Number(item.ownCount || 0) > 0 });
+                const starLevel = Number(item.starLevel || 0);
+                liveCollections.set(String(item.id), { ...item, count: Number(item.ownCount || 0), owned: Boolean(item.activated) || starLevel > 0 || Number(item.ownCount || 0) > 0 });
             }
         }
         // 背包与卡册取并集：卡册是权威来源，背包对已落袋的道具再做一层兜底。
@@ -1270,8 +1284,9 @@ function createTravelService(deps) {
                     /** 获取途径文案：详情弹层直接用，避免前端再拼一遍 */
                     wayDesc: city ? `在川蜀·${city}旅行中有机会带回` : '川蜀旅途中随机获得',
                     // 已激活（升星）的藏品会从背包消耗掉，不能只看背包持有数；以 CollectionService 为准。
-                    owned: Boolean(live?.owned) || held > 0,
-                    activated: Boolean(live?.activated),
+                    // starLevel > 0 或实时列表里存在该藏品都说明已经点亮，避免回包字段缺失时误显示“未收集”。
+                    owned: Boolean(live?.owned) || Number(live?.starLevel || 0) > 0 || held > 0,
+                    activated: Boolean(live?.activated) || Number(live?.starLevel || 0) > 0,
                     displayed: Boolean(live?.displayed),
                     starLevel: Number(live?.starLevel || 0),
                     count: Math.max(held, Number(live?.count || 0)),

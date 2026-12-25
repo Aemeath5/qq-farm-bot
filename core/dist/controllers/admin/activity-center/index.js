@@ -10,6 +10,7 @@ const weather_routes_1 = require("./weather-routes");
 const pet_diary_routes_1 = require("./pet-diary-routes");
 const travel_routes_1 = require("./travel-routes");
 const yishuhuanfu_routes_1 = require("./yishuhuanfu-routes");
+const winter_wish_routes_1 = require("./winter-wish-routes");
 function mountActivityCenterRoutes(app, ctx) {
     const routes = (0, context_1.createActivityRouteContext)(app, ctx);
     (0, overview_routes_1.mountActivityOverviewRoutes)(routes);
@@ -21,6 +22,7 @@ function mountActivityCenterRoutes(app, ctx) {
     (0, pet_diary_routes_1.mountPetDiaryRoutes)(routes);
     (0, travel_routes_1.mountTravelActivityRoutes)(routes);
     (0, yishuhuanfu_routes_1.mountYishuHuanfuActivityRoutes)(routes);
+    (0, winter_wish_routes_1.mountWinterWishActivityRoutes)(routes);
 }
 module.exports = { mountActivityCenterRoutes };
 //# sourceMappingURL=index.js.map

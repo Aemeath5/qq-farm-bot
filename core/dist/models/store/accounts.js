@@ -102,6 +102,14 @@ function normalizeAccount(raw) {
     // 只保留 true：false / 缺失一律不写，语义是「只有被明确判死才停手」。
     if (source.wxCredentialNeedsRescan === true)
         account.wxCredentialNeedsRescan = true;
+    // 收获联动的会话代号与游戏 GID：同样必须落盘，
+    // 否则账号重启后旧消息仍会被当作「当前本人」的凭据。
+    const sessionGeneration = String(source.sessionGeneration || '').trim();
+    if (sessionGeneration)
+        account.sessionGeneration = sessionGeneration;
+    const gid = String(source.gid || '').trim();
+    if (gid)
+        account.gid = gid;
     return account;
 }
 function addOrUpdateAccount(acc) {
@@ -115,6 +123,7 @@ function addOrUpdateAccount(acc) {
         'wxid', 'openid', 'refreshtoken', 'accesstoken', 'loginBuffer', 'wxLoginProvider', 'wxLoginGuid',
         'expires_in', 'expires_at', 'wxCredentialRefreshedAt', 'wxCredentialLastAttemptAt', 'wxCredentialRefreshError',
         'wxCredentialNeedsRescan',
+        'sessionGeneration', 'gid',
     ]) {
         if (source[key] !== undefined)
             cleanAccount[key] = source[key];

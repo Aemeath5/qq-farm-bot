@@ -32,7 +32,7 @@ const { resetSessionGains, recordOperation, initStatsWithPersistence, saveStats 
 const { initStatusBar, setStatusPlatform, statusData } = require('../services/status');
 const { setRecordGoldExpHook } = require('../services/status');
 const { cleanupTaskSystem, checkAndClaimTasks, getTaskClaimDailyState, getTaskDailyStateLikeApp, getGrowthTaskStateLikeApp } = require('../services/task');
-const { sellAllFruits, getBag, getBagItems, openFertilizerGiftPacksSilently, openCharitySettlementGiftPacksSilently, } = require('../services/warehouse');
+const { sellAllFruits, getBag, getBagItems, openFertilizerGiftPacksSilently, openCharitySettlementGiftPacksSilently, openCompanionGiftPacksSilently, } = require('../services/warehouse');
 const { checkAndClaimDogSkillGifts } = require('../services/dog-skill-gifts');
 const { isGatewayHealthyForBusiness, isGatewayIdleForLowPriority, nextBusinessBackoffMs } = require('../utils/low-priority-gate');
 const { connect, cleanup, configureHostedSession, activateHostedSession, detachHostedSession, getWs, getUserState, networkEvents, getGatewayLoad } = require('../utils/network');
@@ -264,7 +264,7 @@ function runRanchRoutine(detached = false) {
         const state = ranchAutomation.getRoutineState();
         if (state.doneToday || Date.now() < state.nextCheckAt)
             return;
-        await runWithRequestClass('friend', () => ranchAutomation.run({
+        await runWithRequestClass('farm', () => ranchAutomation.run({
             farmDeadline: () => Math.min(nextFarmRunAt, friendTaskRunning ? Date.now() : nextFriendRunAt),
             canContinue: () => loginReady && generation === runtimeGeneration && isGatewayHealthyForBusiness(getGatewayLoad()),
         }));
@@ -284,7 +284,7 @@ function queueIllustratedRoutine() {
     runExclusiveAutomationTask('illustrated_rewards', async () => {
         if (!canContinue() || !isGatewayIdleForLowPriority(getGatewayLoad()))
             return;
-        await runWithRequestClass('friend', () => illustratedAutomation.run({ canContinue }));
+        await runWithRequestClass('farm', () => illustratedAutomation.run({ canContinue }));
     }).catch((cause) => logWarn('图鉴', `自动领奖检查失败：${cause.message}`))
         .finally(() => { illustratedRoutineQueued = false; });
 }
@@ -440,6 +440,8 @@ async function runFarmTick(auto) {
                 await openCharitySettlementGiftPacksSilently();
             if (auto.fertilizer_gift)
                 await openFertilizerGiftPacksSilently();
+            if (auto.open_companion_gift)
+                await openCompanionGiftPacksSilently();
         });
     }
     catch {
@@ -772,6 +774,13 @@ function applyRuntimeConfig(snapshot, syncNow = false) {
         updateRuntimeConfig({ clientVersion: String(snapshot.systemClientVersion || '') });
     }
     const appliedSnapshot = applyConfigSnapshot(snapshot || {}, { persist: false, accountId });
+    // 大小号联动：master 下发的「禁止偷取的大号 GID」同步到本 worker 的联动守卫。
+    if (snapshot && snapshot.protectedFriendGids !== undefined) {
+        try {
+            require('../services/linked-harvest').setProtectedGids(snapshot.protectedFriendGids);
+        }
+        catch { /* noop */ }
+    }
     configureEmailClaim({ hour: appliedSnapshot.emailClaimHour, accountId });
     const nextRanchAuto = getAutomation();
     const ranchChanged = Object.keys(nextRanchAuto).some(key => key.startsWith('ranch_')
@@ -838,6 +847,10 @@ function applyRuntimeConfig(snapshot, syncNow = false) {
 onMasterMessage(async (msg) => {
     try {
         if (msg.type === 'start') {
+            // 会话代号：主进程每次启动 Worker 都会换一个新值。
+            // 收获关联靠它把「这一代会话」和「上一代会话」分开——
+            // 收到与自己 epoch 不符的联动消息一律丢弃。
+            process.env.FARM_SESSION_EPOCH = String(msg.sessionEpoch || '');
             await startBot(msg.config);
         }
         else if (msg.type === 'stop' || msg.type === 'detach') {
@@ -845,6 +858,43 @@ onMasterMessage(async (msg) => {
         }
         else if (msg.type === 'api_call') {
             handleApiCall(msg);
+        }
+        else if (msg.type === 'linked_harvest_ready') {
+            // 大号侧：按小号的成熟通知定向偷菜。
+            const { onLinkedHarvestReady } = require('../services/linked-steal-runner');
+            const friendApi = require('../services/friend/api');
+            await onLinkedHarvestReady(msg, {
+                accountId: String(process.env.FARM_ACCOUNT_ID || ''),
+                getGid: () => Number(getUserState()?.gid) || 0,
+                isAlive: () => Boolean(loginReady && isRunning),
+                getAutomation,
+                enterFriendFarm: (gid) => friendApi.enterFriendFarm(gid),
+                leaveFriendFarm: (gid) => friendApi.leaveFriendFarm(gid),
+                stealHarvest: (gid, landIds) => friendApi.stealHarvest(gid, landIds),
+                log,
+                logWarn,
+                sendToMaster,
+            });
+        }
+        else if (msg.type === 'linked_harvest_actor') {
+            // 小号侧：收到大号的偷取回执，绑定证据后才放行自己的收获。
+            const linked = require('../services/linked-harvest');
+            // 兜底：回执里带 mainGid，本地即记住「这个大号不能当好友偷」，
+            // 不依赖 master 下发 config 的时序（config 可能早于大号登录、取不到 gid）。
+            linked.rememberProtectedGid(msg?.mainGid);
+            const accepted = linked.linkedHarvest.acceptActor(String(process.env.FARM_ACCOUNT_ID || ''), Number(getUserState()?.gid) || 0, msg, (reason) => log('账号联动', `大号偷取回执未采纳：${reason}`, {
+                module: 'friend', event: '联动回执', result: 'rejected',
+                accountId: String(process.env.FARM_ACCOUNT_ID || ''),
+                linkId: String(msg?.linkId || ''),
+                landIds: Array.isArray(msg?.landIds) ? msg.landIds : [],
+            }));
+            if (accepted) {
+                log('账号联动', `已采纳大号偷取回执（${Array.isArray(msg?.landIds) ? msg.landIds.length : 0} 块）`, {
+                    module: 'friend', event: '联动回执', result: 'ok',
+                    accountId: String(process.env.FARM_ACCOUNT_ID || ''),
+                    landIds: Array.isArray(msg?.landIds) ? msg.landIds : [],
+                });
+            }
         }
         else if (msg.type === 'config_sync') {
             applyRuntimeConfig(msg.config || {}, true);
@@ -1191,6 +1241,7 @@ const READ_ONLY_PANEL_METHODS = new Set([
     'getCurrentWeatherActivity',
     'getCurrentQingMeiActivity',
     'getCurrentYishuHuanfuActivity',
+    'getWinterWishActivity',
     'getPetDiary',
     'getPetDiaryRecords',
     'getPetDiaryFriend',
@@ -1518,6 +1569,15 @@ async function handleApiCall(msg) {
                         break;
                     case 'getCurrentYishuHuanfuActivity':
                         result = await require('../services/activity-center').getCurrentYishuHuanfuActivity();
+                        break;
+                    case 'getWinterWishActivity':
+                        result = await require('../services/activity-center').getWinterWishActivity();
+                        break;
+                    case 'drawWinterWish':
+                        result = await require('../services/activity-center').drawWinterWish(args[0]);
+                        break;
+                    case 'exchangeWinterWishGoods':
+                        result = await require('../services/activity-center').exchangeWinterWishGoods(args[0], args[1]);
                         break;
                     case 'queryYishuHuanfuCatalog':
                         result = await require('../services/activity-center').queryYishuHuanfuCatalog();

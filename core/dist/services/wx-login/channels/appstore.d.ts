@@ -24,9 +24,19 @@ export declare function newAppStoreGuid(): string;
  * 未注册的 guid 在 OAuth 回调会被网关直接拒绝（403 / -107）。
  */
 export declare function registerAppStoreGuid(guid: string, timeoutMs?: number): Promise<void>;
-/** 可注入的 guid 注册入口：运行时走真实 WebSocket，测试里替换成桩。 */
-export declare const guidRegistrar: {
-    current: (guid: string, timeoutMs?: number) => Promise<void>;
+/**
+ * subscribe 网关的常驻激活会话。客户端是长连接常驻 + 周期性 PING，
+ * 网关只在连接存活期间把 guid 视为在线；收到 PONG 就断（wsPing）会让在线态
+ * 在几百毫秒内被撤销——这是同一个 code 时而 302、时而 403/-107 的抖动来源。
+ */
+export interface GuidActivation {
+    alive(): boolean;
+    ping(timeoutMs?: number): Promise<void>;
+    close(): void;
+}
+/** 可注入的 guid 激活入口：运行时走真实 WebSocket 长连接，测试里替换成桩。 */
+export declare const guidActivator: {
+    open: (guid: string, timeoutMs?: number) => Promise<GuidActivation>;
 };
 export declare function buildOAuthUrl(appId: string, redirectUri: string, state: string, extra?: Record<string, string>): OAuthSpec;
 export interface LoginBufferIdentity {

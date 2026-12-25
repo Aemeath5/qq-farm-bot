@@ -9,6 +9,7 @@ const http_1 = require("./http");
  */
 async function probeCallback(channel, url, timeoutMs, attempts, evaluate, baseJar = null) {
     let failureStatus = 0;
+    let failureBizCode = null;
     for (const attempt of attempts) {
         // 每次尝试都从会话身份（.qq.com 设备 Cookie）出发；缺这套 Cookie 网关会直接 -107。
         const jar = baseJar ? baseJar.clone() : new http_1.CookieJar();
@@ -55,7 +56,9 @@ async function probeCallback(channel, url, timeoutMs, attempts, evaluate, baseJa
             return { ok: true, status: res.status, value, attempt: attempt.name };
         if (!failureStatus)
             failureStatus = res.status;
+        if (bizCode !== null && failureBizCode === null)
+            failureBizCode = bizCode;
     }
-    return { ok: false, status: failureStatus };
+    return { ok: false, status: failureStatus, bizCode: failureBizCode };
 }
 //# sourceMappingURL=callback-probe.js.map

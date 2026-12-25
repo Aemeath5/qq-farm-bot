@@ -13,6 +13,9 @@ exports.leaveFriendFarm = leaveFriendFarm;
 exports.helpWater = helpWater;
 exports.helpFarming = helpFarming;
 exports.stealHarvest = stealHarvest;
+exports.checkCanHelp = checkCanHelp;
+exports.helpHarvest = helpHarvest;
+exports.helpPlant = helpPlant;
 exports.putPlantItems = putPlantItems;
 exports.putPlantItemsDetailed = putPlantItemsDetailed;
 exports.putInsects = putInsects;
@@ -246,6 +249,62 @@ async function stealHarvest(friendGid, landIds) {
     })).finish();
     const { body: replyBody } = await sendMsgAsync('gamepb.plantpb.PlantService', 'Harvest', body);
     const reply = types.HarvestReply.decode(replyBody);
+    schedulerRef().updateOperationLimits(reply.operation_limits);
+    return reply;
+}
+/**
+ * 密友帮收 / 帮种资格确认（进入好友农场后调用）。
+ * 服务端按密友关系等级与对方隐私设置决定 can_help_harvest / can_help_plant。
+ */
+async function checkCanHelp(friendGid) {
+    const body = types.CheckCanHelpRequest.encode(types.CheckCanHelpRequest.create({
+        host_gid: toLong(friendGid),
+    })).finish();
+    const { body: replyBody } = await sendMsgAsync('gamepb.plantpb.PlantService', 'CheckCanHelp', body);
+    const reply = types.CheckCanHelpReply.decode(replyBody);
+    return {
+        canHelpPlant: !!reply.can_help_plant,
+        canHelpHarvest: !!reply.can_help_harvest,
+    };
+}
+/** 密友帮收：与偷取共用 Harvest，仅 mode = HARVEST_MODE_HELP(3)、host_type = REAL(0)、reason = FRIEND(2)。 */
+async function helpHarvest(friendGid, landIds) {
+    const ids = [...new Set((Array.isArray(landIds) ? landIds : [])
+            .map((id) => toNum(id))
+            .filter((id) => id > 0))];
+    if (ids.length === 0)
+        return { land: [], mode: 0 };
+    const body = types.HarvestRequest.encode(types.HarvestRequest.create({
+        land_ids: ids.map((id) => toLong(id)),
+        host_gid: toLong(friendGid),
+        is_all: false,
+        host_type: 0,
+        reason: 2,
+        mode: 3,
+    })).finish();
+    const { body: replyBody } = await sendMsgAsync('gamepb.plantpb.PlantService', 'Harvest', body);
+    const reply = types.HarvestReply.decode(replyBody);
+    schedulerRef().updateOperationLimits(reply.operation_limits);
+    return reply;
+}
+/** 密友帮种：消耗自己背包种子，mode = PLANT_MODE_HELP(2)、host_gid = 好友、reason = FRIEND(2)。 */
+async function helpPlant(friendGid, seedId, landIds) {
+    const ids = [...new Set((Array.isArray(landIds) ? landIds : [])
+            .map((id) => toNum(id))
+            .filter((id) => id > 0))];
+    if (ids.length === 0 || !(Number(seedId) > 0))
+        return { land: [], mode: 0 };
+    const body = types.PlantRequest.encode(types.PlantRequest.create({
+        items: [{
+                seed_id: toLong(seedId),
+                land_ids: ids.map((id) => toLong(id)),
+            }],
+        mode: 2,
+        host_gid: toLong(friendGid),
+        reason: 2,
+    })).finish();
+    const { body: replyBody } = await sendMsgAsync('gamepb.plantpb.PlantService', 'Plant', body);
+    const reply = types.PlantReply.decode(replyBody);
     schedulerRef().updateOperationLimits(reply.operation_limits);
     return reply;
 }

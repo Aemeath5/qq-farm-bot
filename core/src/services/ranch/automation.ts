@@ -8,7 +8,7 @@ export {};
 const { RANCH_SWITCH_KEYS, RANCH_MARKET_SWITCH_KEYS, RANCH_MARKET_SWITCH_BY_CURRENCY, RANCH_NEAR_HARVEST_MS, isRanchMarketEnabled } = require('../../config/ranch-automation');
 const { getAutomation, getRanchFriendBlacklist } = require('../../models/store');
 const { inScene, isUnlocked } = require('./transport');
-const { loadRaw, isPendingShed, shedAwaitingActivation, snapshot, inventory, catalog, market, readMarketRotation, balance } = require('./state');
+const { loadRaw, loadBag, isPendingShed, shedAwaitingActivation, snapshot, inventory, catalog, market, readMarketRotation, balance } = require('./state');
 const { cubMap, quantity } = require('./model');
 const { prepareAction, operate } = require('./actions');
 const { getServerTimeSec, log, randomDelay } = require('../../utils/utils');
@@ -40,6 +40,8 @@ let shedNotifyRevision = 0;
 const PATROL_SLICE_MS = 5000;
 const SCENE_REENTRY_MS = 20_000;
 const FRIEND_STATUS_FRESH_MS = 10_000;
+/** 闪耀礼包（牧场背包道具，开箱得闪耀幼崽/动物）。 */
+const SHINY_GIFT_PACK_ID = 300001;
 const FRIEND_ENTRY_RETRY_MS = 30 * 60_000;
 const MARKET_EXCHANGES = [
     { currencyId: 7002, rewardPriority: [80012, 80011], minBalance: 3n },
@@ -292,7 +294,7 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
                     // 状态或余额变化交给下一次巡查重新报价；已发出但结果未知的写入由持久账本保护。
                     const canBucketFull = action === 'useCan' && error.code === 1003002
                         && /罐头容器已(?:达到上限|满)/.test(error.errorMessage ?? error.message);
-                    if (canBucketFull || ['INSUFFICIENT_BALANCE', 'RESERVE_PROTECTED', 'PENDING_CONFIRMATION', 'RANCH_OFFER_CHANGED', 'RANCH_EXCHANGE_UNAVAILABLE', 'GOODS_UNAVAILABLE', 'RANCH_STATE_CHANGED'].includes(error.code)) {
+                    if (canBucketFull || ['INSUFFICIENT_BALANCE', 'RESERVE_PROTECTED', 'PENDING_CONFIRMATION', 'RANCH_OFFER_CHANGED', 'RANCH_EXCHANGE_UNAVAILABLE', 'GOODS_UNAVAILABLE', 'RANCH_STATE_CHANGED', 'RANCH_DECOR_FULL', 'RANCH_DECOR_NOT_FOUND', 'RANCH_DECOR_NO_GIFT', 'RANCH_LAB_LOCKED', 'RANCH_LAB_EXHAUSTED'].includes(error.code)) {
                         if (action === 'claimIllustrated' && error.code === 'RANCH_OFFER_CHANGED') pendingBookKinds.add(input.kind);
                         completedSteps.add(step);
                         markStep(action);
@@ -372,6 +374,59 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
                             await act('ranch_upgrade', 'upgrade', { facilityId: facility.id }, 1007);
                         }
                     }
+                }
+            });
+
+            await phase('lab', async () => {
+                if (!enabled('ranch_lab_auto')) return;
+                const lab = require('./lab');
+                const info = await lab.getLabInfo(raw);
+                if (!info.active || info.remaining <= 0) return;
+                const plan = lab.buildLabAutoPlan(info.animals);
+                const used = Number(info.freeUsed || 0) + Number(info.paidUsed || 0);
+                const total = Number(info.freeTotal || 0) + Number(info.paidTotal || 0);
+                for (let index = used; index < plan.length && index < total; index++) {
+                    const target = plan[index];
+                    if (!target) break;
+                    checkpoint();
+                    const progressed = await act('ranch_lab_auto', 'research', { animalId: target.id }, undefined,
+                        `lab:${info.resetTimeMs}:${index}`, Number(target.shineItemId));
+                    if (!progressed) break;
+                }
+            });
+
+            await phase('decor-place', async () => {
+                if (!enabled('ranch_decor_place')) return;
+                const decor = require('./decor');
+                const panel = await decor.getRanchDecorPanel(raw);
+                let remaining = panel.limit - panel.placedCount;
+                if (remaining <= 0 || !panel.available.length) return;
+                for (const candidate of decor.sortPlaceCandidates(panel.available)) {
+                    if (remaining <= 0) break;
+                    if (await act('ranch_decor_place', 'placeDecor', { uid: candidate.uid })) remaining--;
+                }
+            });
+
+            await phase('decor-gift', async () => {
+                if (!enabled('ranch_decor_gift')) return;
+                const decor = require('./decor');
+                const panel = await decor.getRanchDecorPanel(raw);
+                for (const entry of panel.placed.filter((row: any) => row.pendingGifts > 0)) {
+                    await act('ranch_decor_gift', 'claimDecorReward', { slot: entry.slot });
+                }
+            });
+
+            await phase('open-shiny-gift', async () => {
+                if (!enabled('ranch_open_shiny_gift')) return;
+                // 闪耀礼包在牧场背包（scene 2），不能读农场背包；逐堆走既有 useItem 链路开箱。
+                const bag = await loadBag();
+                const gifts = (bag.physical_items || []).filter((row: any) =>
+                    Number(quantity(row.id)) === SHINY_GIFT_PACK_ID && !row.is_locked && Number(quantity(row.count)) > 0);
+                for (const gift of gifts) {
+                    await act('ranch_open_shiny_gift', 'useItem', {
+                        uid: quantity(gift.uid),
+                        count: Number(quantity(gift.count)),
+                    });
                 }
             });
 

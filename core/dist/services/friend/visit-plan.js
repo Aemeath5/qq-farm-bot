@@ -1,5 +1,15 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+function getCloseHelpPermission(input, gid) {
+    const source = input && input.closeFriendHelp;
+    if (!source)
+        return { harvest: false, plant: false };
+    const value = typeof source.get === 'function' ? source.get(gid) : source[String(gid)] || source[gid];
+    return {
+        harvest: !!value?.harvest,
+        plant: !!value?.plant,
+    };
+}
 function toInt(value) {
     const n = Number(value);
     return Number.isFinite(n) ? Math.trunc(n) : 0;
@@ -50,6 +60,9 @@ function buildFriendVisitPlan(input) {
                     skippedUnknownDog += 1;
             }
         }
+        const closeHelp = getCloseHelpPermission(input, gid);
+        const wantCloseHelpHarvest = closeHelp.harvest;
+        const wantCloseHelpPlant = closeHelp.plant;
         const target = {
             gid,
             name,
@@ -62,8 +75,10 @@ function buildFriendVisitPlan(input) {
             wantSteal,
             wantHelp,
             wantBad: false,
+            wantCloseHelpHarvest,
+            wantCloseHelpPlant,
         };
-        if (wantSteal || wantHelp) {
+        if (wantSteal || wantHelp || wantCloseHelpHarvest || wantCloseHelpPlant) {
             primary.push(target);
             continue;
         }
@@ -85,6 +100,7 @@ function buildFriendVisitPlan(input) {
         stealCount: primary.filter(item => item.wantSteal).length,
         helpCount: primary.filter(item => item.wantHelp).length,
         badOnlyCount: badTargets.length,
+        closeHelpCount: primary.filter(item => item.wantCloseHelpHarvest || item.wantCloseHelpPlant).length,
         skippedExpLimit,
         skippedUnknownDog,
     };

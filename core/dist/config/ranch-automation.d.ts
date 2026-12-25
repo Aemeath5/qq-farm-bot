@@ -28,6 +28,10 @@ export declare const RANCH_AUTOMATION_DEFAULTS: {
     ranch_illustrated: boolean;
     ranch_share: boolean;
     ranch_daily_benefit: boolean;
+    ranch_lab_auto: boolean;
+    ranch_decor_place: boolean;
+    ranch_decor_gift: boolean;
+    ranch_open_shiny_gift: boolean;
     ranch_check_minutes: number;
     ranch_strategy: "level" | "preferred" | "bag_priority";
     ranch_bag_fallback: "level" | "preferred";

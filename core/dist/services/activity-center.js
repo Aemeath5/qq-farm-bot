@@ -23,6 +23,7 @@ const { createQingMeiActivityService } = require('./activity-center/qingmei');
 const { createYishuHuanfuActivityService } = require('./activity-center/yishuhuanfu');
 const { createPetDiaryService } = require('./activity-center/pet-diary');
 const { createTravelService } = require('./activity-center/travel');
+const { createWinterWishActivityService } = require('./activity-center/winter-wish');
 const { createEmptyCharityRedFlowerState, loadCharityRedFlowerState, mergeCharityRedFlowerStates, mergeConstellationStates, persistCharityRedFlowerState, stateRecordKey, loadConstellationState, persistConstellationState, stateFromDynamicNodes, stateWithNoClaimableDay, } = require('./activity-center-state');
 const MAX_SIGNED_INT64 = 9223372036854775807n;
 class ActivityBusinessError extends Error {
@@ -337,6 +338,9 @@ function buildActivityDirectory(windows, season, shop, solarTerms, constellation
         if (!id)
             continue;
         const shareInstance = share_reward_instances_json_1.default.find(entry => entry.activityId === id);
+        // 分享子活动归属主活动页面，不在活动目录里单独显示卡片，避免同一玩法出现两个入口。
+        if (shareInstance?.hideInDirectory)
+            continue;
         const placeholder = pending_content_json_1.default.activities.find(entry => entry.activityIds.includes(id));
         const name = shareInstance?.title || String(window?.name || '').trim() || placeholder?.name || `活动 ${id}`;
         const startTime = Number(window?.beginTime) || 0;
@@ -529,6 +533,7 @@ const yishuHuanfuService = createYishuHuanfuActivityService({
 async function getCurrentYishuHuanfuActivity() {
     return yishuHuanfuService.getCurrentYishuHuanfuActivity();
 }
+const winterWishService = createWinterWishActivityService();
 const travelService = createTravelService({
     types,
     sendMsgAsync,
@@ -590,6 +595,9 @@ module.exports = {
     claimCharityRedFlowerDailyGift,
     claimCharityRedFlowerProgressReward,
     getCurrentYishuHuanfuActivity: yishuHuanfuService.getCurrentYishuHuanfuActivity,
+    getWinterWishActivity: winterWishService.getWinterWishActivity,
+    drawWinterWish: winterWishService.drawWinterWish,
+    exchangeWinterWishGoods: winterWishService.exchangeWinterWishGoods,
     claimYishuHuanfuSeeds: yishuHuanfuService.claimYishuHuanfuSeeds,
     sellYishuHuanfuSweetPotato: yishuHuanfuService.sellYishuHuanfuSweetPotato,
     refreshYishuHuanfuQuote: yishuHuanfuService.refreshYishuHuanfuQuote,

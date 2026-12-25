@@ -21,6 +21,18 @@ export interface HelpFarmingOutcome {
 }
 export declare function helpFarming(friendGid: number, landIds: number[], stopWhenExpLimit?: boolean): Promise<HelpFarmingOutcome>;
 export declare function stealHarvest(friendGid: number, landIds: number[]): Promise<any>;
+/**
+ * 密友帮收 / 帮种资格确认（进入好友农场后调用）。
+ * 服务端按密友关系等级与对方隐私设置决定 can_help_harvest / can_help_plant。
+ */
+export declare function checkCanHelp(friendGid: number): Promise<{
+    canHelpPlant: boolean;
+    canHelpHarvest: boolean;
+}>;
+/** 密友帮收：与偷取共用 Harvest，仅 mode = HARVEST_MODE_HELP(3)、host_type = REAL(0)、reason = FRIEND(2)。 */
+export declare function helpHarvest(friendGid: number, landIds: number[]): Promise<any>;
+/** 密友帮种：消耗自己背包种子，mode = PLANT_MODE_HELP(2)、host_gid = 好友、reason = FRIEND(2)。 */
+export declare function helpPlant(friendGid: number, seedId: number, landIds: number[]): Promise<any>;
 export declare function putPlantItems(friendGid: number, landIds: number[], RequestType: any, ReplyType: any, method: string, propagateErrors?: boolean): Promise<number>;
 export declare function putPlantItemsDetailed(friendGid: number, landIds: number[], RequestType: any, ReplyType: any, method: string, propagateErrors?: boolean): Promise<{
     ok: number;

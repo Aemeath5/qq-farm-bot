@@ -83,6 +83,27 @@ function labAnimals(info, level = 0) {
         };
     });
 }
+function buildLabAutoPlan(animals) {
+    const unlocked = (animals || []).filter((animal) => animal?.available);
+    if (!unlocked.length)
+        return [];
+    const groups = new Map();
+    for (const animal of unlocked) {
+        const layer = Number(animal.layer || 0);
+        const bucket = groups.get(layer) || [];
+        bucket.push(animal);
+        groups.set(layer, bucket);
+    }
+    const layers = [...groups.keys()].sort((a, b) => b - a);
+    const pick = (rows) => [...rows].sort((a, b) => (Number(b.requiredLevel || 0) - Number(a.requiredLevel || 0))
+        || (Number(b.id) - Number(a.id)))[0];
+    const highest = layers[0];
+    const top = pick(groups.get(highest));
+    const plan = [top, top, top];
+    for (const layer of layers)
+        plan.push(pick(groups.get(layer)));
+    return plan;
+}
 function bagItemTotal(raw, id) {
     const items = [...(raw?.bag?.physical_items || []), ...(raw?.bag?.virtual_items || [])];
     return items.filter((item) => Number(item.id) === id)
@@ -160,5 +181,5 @@ async function prepareResearch(raw, animalIdInput) {
         marker: { animalId, shineId, remaining: info.remaining },
     };
 }
-module.exports = { getLabInfo, prepareResearch, parseLabInfo, labFacility, labAnimals, researchCostItems, LAB_REQUIRED_LEVEL, LAB_REFRESH_WEEKDAYS };
+module.exports = { getLabInfo, prepareResearch, parseLabInfo, labFacility, labAnimals, researchCostItems, buildLabAutoPlan, LAB_REQUIRED_LEVEL, LAB_REFRESH_WEEKDAYS };
 //# sourceMappingURL=lab.js.map

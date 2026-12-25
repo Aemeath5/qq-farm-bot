@@ -12,6 +12,8 @@ export interface CallbackAttempt {
 export interface ProbeOutcome<T> {
     ok: boolean;
     status: number;
+    /** 网关回包里的数字业务码（如 -107 RC_NO_AUTH_ERR）；调用方据此给出可操作提示。 */
+    bizCode?: number | null;
     value?: T;
     attempt?: string;
 }

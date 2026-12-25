@@ -63,6 +63,8 @@ export interface VisitFriendOptions {
     allowHelp?: boolean;
     allowBad?: boolean;
     ignoreExpLimit?: boolean;
+    allowCloseHelpHarvest?: boolean;
+    allowCloseHelpPlant?: boolean;
 }
 /**
  * 进一次好友农场，把 帮助（除草/除虫/浇水）+ 偷菜 + 捣乱（放草/放虫）一次做完。

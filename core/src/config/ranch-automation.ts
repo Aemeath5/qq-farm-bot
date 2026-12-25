@@ -33,6 +33,11 @@ export const RANCH_AUTOMATION_DEFAULTS = {
     ranch_illustrated: true,
     ranch_share: true,
     ranch_daily_benefit: true,
+    ranch_lab_auto: true,
+    ranch_decor_place: true,
+    ranch_decor_gift: true,
+    // 每日自动打开背包里的闪耀礼包（300001）：当天开过就不再翻背包，跨日再开。
+    ranch_open_shiny_gift: true,
     ranch_check_minutes: 5,
     ranch_strategy: 'level' as 'level' | 'preferred' | 'bag_priority',
     ranch_bag_fallback: 'level' as 'level' | 'preferred',

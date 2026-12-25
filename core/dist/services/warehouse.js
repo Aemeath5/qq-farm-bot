@@ -23,6 +23,7 @@ const FERTILIZER_CONTAINER_LIMIT_HOURS = 990;
 const NORMAL_CONTAINER_ID = 1011;
 const ORGANIC_CONTAINER_ID = 1012;
 const CHARITY_SETTLEMENT_GIFT_ID = 101604;
+const COMPANION_GIFT_ID = 101351;
 const SPECIAL_GIFT_CHECK_COOLDOWN_MS = 5 * 60 * 1000;
 const NORMAL_FERTILIZER_ITEM_HOURS = new Map([
     [80001, 1], [80002, 4], [80003, 8], [80004, 12],
@@ -33,6 +34,8 @@ const ORGANIC_FERTILIZER_ITEM_HOURS = new Map([
 let fertilizerGiftDoneDateKey = '';
 let fertilizerGiftLastOpenAt = 0;
 let charitySettlementGiftLastOpenAt = 0;
+let companionGiftDoneDateKey = '';
+let companionGiftLastCheckAt = 0;
 let pendingBagRequest = null;
 // ============ API ============
 async function getBag(options = {}) {
@@ -445,6 +448,52 @@ async function openCharitySettlementGiftPacksSilently() {
         return 0;
     }
 }
+async function openCompanionGiftPacksSilently() {
+    if (companionGiftDoneDateKey === getSystemDateKey())
+        return 0;
+    // farm 班次约 3~5 秒一次，包里没有礼包时也要限频查背包，避免空转刷 GetBag。
+    const now = Date.now();
+    if (now - companionGiftLastCheckAt < SPECIAL_GIFT_CHECK_COOLDOWN_MS)
+        return 0;
+    companionGiftLastCheckAt = now;
+    try {
+        const bagReply = await getBag();
+        const giftItems = getBagItems(bagReply).filter((item) => (toNum(item?.id) === COMPANION_GIFT_ID
+            && !isItemLocked(item)
+            && toNum(item?.count) > 0));
+        if (giftItems.length === 0)
+            return 0;
+        let opened = 0;
+        for (const item of giftItems) {
+            const count = Math.max(1, toNum(item?.count));
+            try {
+                await useItem(COMPANION_GIFT_ID, count, [], toNum(item?.uid));
+                opened += count;
+            }
+            catch {
+                // Retry on a later pass if the bag changed or the request failed.
+            }
+        }
+        if (opened > 0) {
+            companionGiftDoneDateKey = getSystemDateKey();
+            log('仓库', `自动打开同气连枝礼包 x${opened}`, {
+                module: 'warehouse',
+                event: 'open_companion_gift',
+                result: 'ok',
+                count: opened,
+            });
+        }
+        return opened;
+    }
+    catch (e) {
+        logWarn('仓库', `打开同气连枝礼包失败: ${e.message}`, {
+            module: 'warehouse',
+            event: 'open_companion_gift',
+            result: 'error',
+        });
+        return 0;
+    }
+}
 function getGoldFromItems(items) {
     for (const item of (items || [])) {
         const id = toNum(item.id);
@@ -815,6 +864,7 @@ module.exports = {
     batchUseItems,
     openFertilizerGiftPacksSilently,
     openCharitySettlementGiftPacksSilently,
+    openCompanionGiftPacksSilently,
     getFertilizerGiftDailyState: () => ({
         key: 'fertilizer_gift_open',
         doneToday: fertilizerGiftDoneDateKey === getSystemDateKey(),
